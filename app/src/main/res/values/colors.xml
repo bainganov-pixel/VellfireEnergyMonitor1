@@ -1,0 +1,22 @@
+<resources>
+    <color name="bg_dark">#0A0E17</color>
+    <color name="bg_card">#141B2D</color>
+    <color name="bg_card_stroke">#222D47</color>
+
+    <!-- Hybrid Colors -->
+    <color name="cyan_electric">#00E5FF</color>
+    <color name="cyan_electric_glow">#4000E5FF</color>
+    <color name="amber_engine">#FF9100</color>
+    <color name="amber_engine_glow">#40FF9100</color>
+    <color name="green_regen">#00E676</color>
+    <color name="green_regen_glow">#4000E676</color>
+    <color name="red_warning">#FF5252</color>
+
+    <color name="text_primary">#FFFFFF</color>
+    <color name="text_secondary">#8A9BB5</color>
+    <color name="text_muted">#556885</color>
+
+    <!-- Component Box Colors -->
+    <color name="component_box_bg">#18233C</color>
+    <color name="component_box_stroke">#304368</color>
+</resources>

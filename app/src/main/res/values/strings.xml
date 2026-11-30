@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">Vellfire Energy</string>
+    <string name="car_title">TOYOTA VELLFIRE HYBRID ATH20</string>
+    <string name="status_demo">РЕЖИМ: ДЕМО</string>
+    <string name="status_disconnected">OBD: ОТКЛЮЧЕНО</string>
+    <string name="status_connecting">OBD: ПОДКЛЮЧЕНИЕ…</string>
+    <string name="status_connected">OBD: ПОДКЛЮЧЕНО</string>
+    <string name="btn_connect">ПОДКЛЮЧИТЬ ELM327</string>
+    <string name="btn_demo">СМЕНИТЬ РЕЖИМ (ДЕМО)</string>
+    <string name="lbl_soc">ЗАРЯД ВВБ</string>
+    <string name="lbl_voltage">НАПРЯЖЕНИЕ</string>
+    <string name="lbl_current">ТОК БАТАРЕИ</string>
+    <string name="lbl_rpm">ОБОРОТЫ ДВС</string>
+    <string name="lbl_temp">ТЕМПЕРАТУРА</string>
+</resources>
