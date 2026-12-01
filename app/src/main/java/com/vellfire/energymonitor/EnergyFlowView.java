@@ -1,13 +1,15 @@
 package com.vellfire.energymonitor;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PathMeasure;
 import android.graphics.RadialGradient;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.util.AttributeSet;
@@ -18,14 +20,15 @@ import androidx.annotation.Nullable;
 public class EnergyFlowView extends View {
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint subTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint chevronPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private Bitmap bmpEngine, bmpMotor, bmpWheel, bmpBattery;
 
     private HybridState hybridState = new HybridState();
     private float animPhase = 0f;
-    private float wheelAngle = 0f;
     private long lastFrameTime = 0L;
 
     // Layout geometry
@@ -40,7 +43,6 @@ public class EnergyFlowView extends View {
     private final RectF boxBattery = new RectF();
     private final RectF boxRearMotor = new RectF();
 
-    // Axles
     private float frontAxleX, rearAxleX;
 
     // Energy Flow Paths (OEM E-Four Topology)
@@ -67,30 +69,33 @@ public class EnergyFlowView extends View {
 
     public EnergyFlowView(Context context) {
         super(context);
-        init();
+        init(context);
     }
 
     public EnergyFlowView(Context context, @Nullable AttributeSet attrs) {
         super(context, attrs);
-        init();
+        init(context);
     }
 
     public EnergyFlowView(Context context, @Nullable AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
-        init();
+        init(context);
     }
 
-    private void init() {
+    private void init(Context context) {
         textPaint.setColor(Color.WHITE);
         textPaint.setTextAlign(Paint.Align.CENTER);
         textPaint.setFakeBoldText(true);
-
-        subTextPaint.setColor(Color.parseColor("#9DB4D4"));
-        subTextPaint.setTextAlign(Paint.Align.CENTER);
+        textPaint.setShadowLayer(4f, 0f, 2f, Color.BLACK);
 
         chevronPaint.setStyle(Paint.Style.STROKE);
         chevronPaint.setStrokeCap(Paint.Cap.ROUND);
         chevronPaint.setStrokeJoin(Paint.Join.ROUND);
+
+        bmpEngine = BitmapFactory.decodeResource(context.getResources(), R.drawable.ic_3d_engine);
+        bmpMotor = BitmapFactory.decodeResource(context.getResources(), R.drawable.ic_3d_motor);
+        bmpWheel = BitmapFactory.decodeResource(context.getResources(), R.drawable.ic_3d_wheel);
+        bmpBattery = BitmapFactory.decodeResource(context.getResources(), R.drawable.ic_3d_battery);
     }
 
     public void updateState(HybridState state) {
@@ -105,40 +110,39 @@ public class EnergyFlowView extends View {
         // Car silhouette (Front = Left, Rear = Right)
         carBody.set(w * 0.06f, h * 0.14f, w * 0.94f, h * 0.86f);
 
-        // 4 Realistic Wheels (Front Left/Right, Rear Left/Right)
-        float wheelW = w * 0.11f;
-        float wheelH = h * 0.16f;
-        frontAxleX = w * 0.21f;
-        rearAxleX = w * 0.79f;
+        // 4 3D Wheels
+        float wheelSize = Math.min(w * 0.14f, h * 0.25f);
+        frontAxleX = w * 0.19f;
+        rearAxleX = w * 0.81f;
 
-        wheelFL.set(frontAxleX - wheelW / 2f, h * 0.05f, frontAxleX + wheelW / 2f, h * 0.05f + wheelH);
-        wheelFR.set(frontAxleX - wheelW / 2f, h * 0.95f - wheelH, frontAxleX + wheelW / 2f, h * 0.95f);
-        wheelRL.set(rearAxleX - wheelW / 2f, h * 0.05f, rearAxleX + wheelW / 2f, h * 0.05f + wheelH);
-        wheelRR.set(rearAxleX - wheelW / 2f, h * 0.95f - wheelH, rearAxleX + wheelW / 2f, h * 0.95f);
+        wheelFL.set(frontAxleX - wheelSize * 0.52f, h * 0.02f, frontAxleX + wheelSize * 0.52f, h * 0.02f + wheelSize);
+        wheelFR.set(frontAxleX - wheelSize * 0.52f, h * 0.98f - wheelSize, frontAxleX + wheelSize * 0.52f, h * 0.98f);
+        wheelRL.set(rearAxleX - wheelSize * 0.52f, h * 0.02f, rearAxleX + wheelSize * 0.52f, h * 0.02f + wheelSize);
+        wheelRR.set(rearAxleX - wheelSize * 0.52f, h * 0.98f - wheelSize, rearAxleX + wheelSize * 0.52f, h * 0.98f);
 
-        // Engine (Top Front-Center, right behind front axle)
-        boxEngine.set(w * 0.29f, h * 0.14f, w * 0.43f, h * 0.40f);
+        // Engine (Top Front-Center)
+        boxEngine.set(w * 0.28f, h * 0.06f, w * 0.43f, h * 0.41f);
 
         // Front Electric Motor (Bottom Front-Center)
-        boxFrontMotor.set(w * 0.29f, h * 0.58f, w * 0.43f, h * 0.84f);
+        boxFrontMotor.set(w * 0.28f, h * 0.56f, w * 0.43f, h * 0.88f);
 
         // HV Battery (Dead Center)
-        boxBattery.set(w * 0.46f, h * 0.26f, w * 0.58f, h * 0.74f);
+        boxBattery.set(w * 0.46f, h * 0.21f, w * 0.59f, h * 0.77f);
 
-        // Rear Electric Motor (E-Four, between Battery and Rear Axle)
-        boxRearMotor.set(w * 0.62f, h * 0.37f, w * 0.74f, h * 0.63f);
+        // Rear Electric Motor (E-Four)
+        boxRearMotor.set(w * 0.63f, h * 0.34f, w * 0.76f, h * 0.65f);
 
         buildPaths();
     }
 
     private void buildPaths() {
         float midY = getHeight() * 0.50f;
-        float flBottom = wheelFL.bottom;
-        float frTop = wheelFR.top;
-        float rlBottom = wheelRL.bottom;
-        float rrTop = wheelRR.top;
+        float flBottom = wheelFL.bottom - 12f;
+        float frTop = wheelFR.top + 12f;
+        float rlBottom = wheelRL.bottom - 12f;
+        float rrTop = wheelRR.top + 12f;
 
-        // Front Axle Split (to FL and FR wheels)
+        // Front Axle Split
         pathFrontAxleSplitTop.reset();
         pathFrontAxleSplitTop.moveTo(frontAxleX, midY);
         pathFrontAxleSplitTop.lineTo(frontAxleX, flBottom);
@@ -147,41 +151,41 @@ public class EnergyFlowView extends View {
         pathFrontAxleSplitBot.moveTo(frontAxleX, midY);
         pathFrontAxleSplitBot.lineTo(frontAxleX, frTop);
 
-        // Engine -> Front Axle Junction
+        // Engine -> Front Axle
         pathEngToFrontAxle.reset();
-        pathEngToFrontAxle.moveTo(boxEngine.left, boxEngine.centerY());
+        pathEngToFrontAxle.moveTo(boxEngine.left + 10f, boxEngine.centerY());
         pathEngToFrontAxle.lineTo(frontAxleX, boxEngine.centerY());
         pathEngToFrontAxle.lineTo(frontAxleX, midY);
 
-        // Engine -> Battery (Charging)
+        // Engine -> Battery
         pathEngToBatt.reset();
-        pathEngToBatt.moveTo(boxEngine.right, boxEngine.centerY());
+        pathEngToBatt.moveTo(boxEngine.right - 10f, boxEngine.centerY());
         pathEngToBatt.lineTo(boxBattery.centerX(), boxEngine.centerY());
-        pathEngToBatt.lineTo(boxBattery.centerX(), boxBattery.top);
+        pathEngToBatt.lineTo(boxBattery.centerX(), boxBattery.top + 12f);
 
         // Battery <-> Front Motor
         pathBattToFrontMot.reset();
-        pathBattToFrontMot.moveTo(boxBattery.centerX(), boxBattery.bottom);
+        pathBattToFrontMot.moveTo(boxBattery.centerX(), boxBattery.bottom - 10f);
         pathBattToFrontMot.lineTo(boxBattery.centerX(), boxFrontMotor.centerY());
-        pathBattToFrontMot.lineTo(boxFrontMotor.right, boxFrontMotor.centerY());
+        pathBattToFrontMot.lineTo(boxFrontMotor.right - 10f, boxFrontMotor.centerY());
 
-        // Front Motor <-> Front Axle Junction
+        // Front Motor <-> Front Axle
         pathFrontMotToAxle.reset();
-        pathFrontMotToAxle.moveTo(boxFrontMotor.left, boxFrontMotor.centerY());
+        pathFrontMotToAxle.moveTo(boxFrontMotor.left + 10f, boxFrontMotor.centerY());
         pathFrontMotToAxle.lineTo(frontAxleX, boxFrontMotor.centerY());
         pathFrontMotToAxle.lineTo(frontAxleX, midY);
 
         // Battery <-> Rear Motor (E-Four)
         pathBattToRearMot.reset();
-        pathBattToRearMot.moveTo(boxBattery.right, boxBattery.centerY());
-        pathBattToRearMot.lineTo(boxRearMotor.left, boxRearMotor.centerY());
+        pathBattToRearMot.moveTo(boxBattery.right - 10f, boxBattery.centerY());
+        pathBattToRearMot.lineTo(boxRearMotor.left + 10f, boxRearMotor.centerY());
 
-        // Rear Motor <-> Rear Axle Junction
+        // Rear Motor <-> Rear Axle
         pathRearMotToAxle.reset();
-        pathRearMotToAxle.moveTo(boxRearMotor.right, boxRearMotor.centerY());
+        pathRearMotToAxle.moveTo(boxRearMotor.right - 10f, boxRearMotor.centerY());
         pathRearMotToAxle.lineTo(rearAxleX, midY);
 
-        // Rear Axle Split (to RL and RR wheels)
+        // Rear Axle Split
         pathRearAxleSplitTop.reset();
         pathRearAxleSplitTop.moveTo(rearAxleX, midY);
         pathRearAxleSplitTop.lineTo(rearAxleX, rlBottom);
@@ -206,38 +210,144 @@ public class EnergyFlowView extends View {
 
         animPhase = (animPhase + dt * flowSpeed) % 1.0f;
 
-        boolean moving = (hybridState.speed > 0 || (hybridState.isDemoMode &&
-                hybridState.mode != HybridState.Mode.STOPPED &&
-                hybridState.mode != HybridState.Mode.CHARGING_IDLE));
-
-        if (moving) {
-            float spin = (hybridState.mode == HybridState.Mode.HYBRID_ASSIST) ? 280f : 160f;
-            wheelAngle = (wheelAngle + dt * spin) % 360f;
-        }
-
         // 1. Background & Car Silhouette
         drawOemCarBody(canvas);
 
         // 2. Energy Flow Lines & Animated Chevrons
         drawAllEnergyFlows(canvas);
 
-        // 3. Realistic 3D-style Alloy Wheels
-        drawAlloyWheel(canvas, wheelFL, moving);
-        drawAlloyWheel(canvas, wheelFR, moving);
-        drawAlloyWheel(canvas, wheelRL, moving);
-        drawAlloyWheel(canvas, wheelRR, moving);
+        // 3. Draw 3D Wheel Sprites with motion aura
+        boolean moving = (hybridState.speed > 0 || (hybridState.isDemoMode &&
+                hybridState.mode != HybridState.Mode.STOPPED &&
+                hybridState.mode != HybridState.Mode.CHARGING_IDLE));
 
-        // 4. Realistic 3D-style Hybrid Components
-        drawEngine3D(canvas);
-        drawElectricMotor3D(canvas, boxFrontMotor, "Перед. мотор", true);
-        drawBattery3D(canvas);
-        drawElectricMotor3D(canvas, boxRearMotor, "Задний мотор", false);
+        drawSprite(canvas, bmpWheel, wheelFL, moving ? getActiveFlowColor() : 0, moving);
+        drawSprite(canvas, bmpWheel, wheelFR, moving ? getActiveFlowColor() : 0, moving);
+        drawSprite(canvas, bmpWheel, wheelRL, moving ? getActiveFlowColor() : 0, moving);
+        drawSprite(canvas, bmpWheel, wheelRR, moving ? getActiveFlowColor() : 0, moving);
+
+        // 4. Draw 3D Engine Sprite
+        boolean engActive = (hybridState.mode == HybridState.Mode.ENGINE_DRIVE ||
+                hybridState.mode == HybridState.Mode.HYBRID_ASSIST ||
+                hybridState.mode == HybridState.Mode.CHARGING_IDLE);
+        drawSprite(canvas, bmpEngine, boxEngine, engActive ? COLOR_AMBER : 0, false);
+
+        textPaint.setTextSize(boxEngine.height() * 0.13f);
+        textPaint.setColor(engActive ? COLOR_AMBER : Color.WHITE);
+        String engLabel = engActive && hybridState.rpm > 0 ? "ДВС " + hybridState.rpm : "ДВС";
+        canvas.drawText(engLabel, boxEngine.centerX(), boxEngine.bottom + boxEngine.height() * 0.10f, textPaint);
+
+        // 5. Draw 3D Front Motor Sprite
+        boolean frontMotActive = (hybridState.mode == HybridState.Mode.EV_DRIVE ||
+                hybridState.mode == HybridState.Mode.HYBRID_ASSIST ||
+                hybridState.mode == HybridState.Mode.REGENERATION ||
+                hybridState.mode == HybridState.Mode.CHARGING_IDLE);
+        int motColor = (hybridState.mode == HybridState.Mode.REGENERATION) ? COLOR_GREEN : COLOR_CYAN;
+        drawSprite(canvas, bmpMotor, boxFrontMotor, frontMotActive ? motColor : 0, false);
+
+        textPaint.setTextSize(boxFrontMotor.height() * 0.13f);
+        textPaint.setColor(frontMotActive ? motColor : Color.WHITE);
+        canvas.drawText("Перед. мотор", boxFrontMotor.centerX(), boxFrontMotor.bottom + boxFrontMotor.height() * 0.11f, textPaint);
+
+        // 6. Draw 3D Rear Motor Sprite (E-Four)
+        boolean rearMotActive = (hybridState.mode == HybridState.Mode.EV_DRIVE ||
+                hybridState.mode == HybridState.Mode.HYBRID_ASSIST ||
+                hybridState.mode == HybridState.Mode.REGENERATION);
+        drawSprite(canvas, bmpMotor, boxRearMotor, rearMotActive ? motColor : 0, false);
+
+        textPaint.setTextSize(boxRearMotor.height() * 0.14f);
+        textPaint.setColor(rearMotActive ? motColor : Color.WHITE);
+        canvas.drawText("Задний мотор", boxRearMotor.centerX(), boxRearMotor.bottom + boxRearMotor.height() * 0.12f, textPaint);
+
+        // 7. Draw 3D HV Battery Sprite + Live Energy Level Overlay
+        drawBatterySpriteWithBars(canvas);
 
         postInvalidateOnAnimation();
     }
 
+    private int getActiveFlowColor() {
+        if (hybridState.mode == HybridState.Mode.REGENERATION) return COLOR_GREEN;
+        if (hybridState.mode == HybridState.Mode.ENGINE_DRIVE || hybridState.mode == HybridState.Mode.HYBRID_ASSIST) return COLOR_AMBER;
+        return COLOR_CYAN;
+    }
+
+    private void drawSprite(Canvas canvas, Bitmap bmp, RectF dst, int auraColor, boolean pulseWheel) {
+        if (auraColor != 0) {
+            float pulse = pulseWheel ? (0.5f + 0.5f * (float) Math.sin(animPhase * Math.PI * 2)) : 0.7f;
+            float radius = Math.max(dst.width(), dst.height()) * 0.65f;
+            glowPaint.setStyle(Paint.Style.FILL);
+            glowPaint.setShader(new RadialGradient(
+                    dst.centerX(), dst.centerY(), radius,
+                    Color.argb((int) (85 * pulse), Color.red(auraColor), Color.green(auraColor), Color.blue(auraColor)),
+                    Color.TRANSPARENT, Shader.TileMode.CLAMP));
+            canvas.drawCircle(dst.centerX(), dst.centerY(), radius, glowPaint);
+            glowPaint.setShader(null);
+        }
+
+        if (bmp != null) {
+            // Fit aspect ratio inside dst
+            float bmpRatio = (float) bmp.getWidth() / bmp.getHeight();
+            float dstRatio = dst.width() / dst.height();
+            float dw = dst.width();
+            float dh = dst.height();
+            if (bmpRatio > dstRatio) {
+                dh = dw / bmpRatio;
+            } else {
+                dw = dh * bmpRatio;
+            }
+            float l = dst.centerX() - dw / 2f;
+            float t = dst.centerY() - dh / 2f;
+            Rect srcRect = new Rect(0, 0, bmp.getWidth(), bmp.getHeight());
+            RectF drawDst = new RectF(l, t, l + dw, t + dh);
+            canvas.drawBitmap(bmp, srcRect, drawDst, bitmapPaint);
+        }
+    }
+
+    private void drawBatterySpriteWithBars(Canvas canvas) {
+        boolean charging = (hybridState.current < -0.5);
+        int aura = charging ? COLOR_GREEN : COLOR_CYAN;
+
+        drawSprite(canvas, bmpBattery, boxBattery, aura, false);
+
+        // Draw crisp glowing SOC bars overlaid on the lower-front face of the 3D battery
+        int totalBars = 6;
+        int filledBars = Math.max(1, Math.round((float) (hybridState.soc / 100.0) * totalBars));
+
+        float barW = boxBattery.width() * 0.44f;
+        float barLeft = boxBattery.centerX() - barW * 0.35f;
+        float barAreaTop = boxBattery.top + boxBattery.height() * 0.42f;
+        float barAreaBot = boxBattery.bottom - boxBattery.height() * 0.14f;
+        float gap = 3.5f;
+        float barH = (barAreaBot - barAreaTop - (totalBars - 1) * gap) / totalBars;
+
+        paint.setStyle(Paint.Style.FILL);
+        for (int i = 0; i < totalBars; i++) {
+            int idxFromBot = totalBars - 1 - i;
+            float by = barAreaTop + i * (barH + gap);
+            RectF r = new RectF(barLeft, by, barLeft + barW, by + barH);
+
+            if (idxFromBot < filledBars) {
+                paint.setColor((idxFromBot < 2) ? Color.parseColor("#FF5252") :
+                        (charging ? COLOR_GREEN : COLOR_CYAN));
+                if (charging) {
+                    float wave = (float) Math.sin((animPhase * Math.PI * 2) - idxFromBot * 0.8);
+                    paint.setAlpha((int) (185 + 70 * wave));
+                }
+            } else {
+                paint.setColor(Color.parseColor("#182942"));
+                paint.setAlpha(200);
+            }
+            canvas.drawRoundRect(r, 2.5f, 2.5f, paint);
+        }
+        paint.setAlpha(255);
+
+        textPaint.setTextSize(boxBattery.height() * 0.10f);
+        textPaint.setColor(Color.WHITE);
+        canvas.drawText(String.format("ВВБ %.0f%%", hybridState.soc), boxBattery.centerX(),
+                boxBattery.bottom + boxBattery.height() * 0.08f, textPaint);
+    }
+
     private void drawOemCarBody(Canvas canvas) {
-        // Subtle OEM blue radial background inside the car outline
         paint.setStyle(Paint.Style.FILL);
         RadialGradient grad = new RadialGradient(
                 getWidth() * 0.5f, getHeight() * 0.5f, getWidth() * 0.5f,
@@ -247,28 +357,20 @@ public class EnergyFlowView extends View {
         canvas.drawRoundRect(carBody, 56f, 56f, paint);
         paint.setShader(null);
 
-        // Outer metallic outline
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(2.5f);
         paint.setColor(Color.parseColor("#2A4C7D"));
         canvas.drawRoundRect(carBody, 56f, 56f, paint);
 
-        // Windshield & Rear Window lines
         paint.setStrokeWidth(1.5f);
         paint.setColor(Color.parseColor("#1E3C66"));
         RectF ws = new RectF(carBody.left + carBody.width() * 0.20f, carBody.top + 14f,
                 carBody.left + carBody.width() * 0.34f, carBody.bottom - 14f);
         canvas.drawRoundRect(ws, 24f, 24f, paint);
 
-        // Side Mirrors
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.parseColor("#183258"));
-        float mirX = carBody.left + carBody.width() * 0.24f;
-        canvas.drawRoundRect(new RectF(mirX, carBody.top - 10f, mirX + 18f, carBody.top + 4f), 5f, 5f, paint);
-        canvas.drawRoundRect(new RectF(mirX, carBody.bottom - 4f, mirX + 18f, carBody.bottom + 10f), 5f, 5f, paint);
-
         // Taillights glow on braking/regen
         boolean regen = (hybridState.mode == HybridState.Mode.REGENERATION);
+        paint.setStyle(Paint.Style.FILL);
         paint.setColor(regen ? Color.parseColor("#FF2E2E") : Color.parseColor("#5C1922"));
         float tlH = carBody.height() * 0.14f;
         canvas.drawRoundRect(new RectF(carBody.right - 6f, carBody.top + 22f, carBody.right + 2f, carBody.top + 22f + tlH), 3f, 3f, paint);
@@ -283,37 +385,25 @@ public class EnergyFlowView extends View {
         boolean evAssist = (m == HybridState.Mode.EV_DRIVE || m == HybridState.Mode.HYBRID_ASSIST);
         boolean regen = (m == HybridState.Mode.REGENERATION);
 
-        // 1. Engine -> Front Axle
         drawFlowPath(canvas, pathEngToFrontAxle, engActive ? COLOR_AMBER : COLOR_TRACK_IDLE, engActive, false);
-
-        // 2. Engine -> Battery
         drawFlowPath(canvas, pathEngToBatt, engCharge ? COLOR_AMBER : COLOR_TRACK_IDLE, engCharge, false);
 
-        // 3. Battery <-> Front Motor
         if (evAssist) {
             drawFlowPath(canvas, pathBattToFrontMot, COLOR_CYAN, true, false);
-        } else if (regen) {
-            drawFlowPath(canvas, pathBattToFrontMot, COLOR_GREEN, true, true);
-        } else {
-            drawFlowPath(canvas, pathBattToFrontMot, COLOR_TRACK_IDLE, false, false);
-        }
-
-        // 4. Front Motor <-> Front Axle
-        if (evAssist) {
             drawFlowPath(canvas, pathFrontMotToAxle, COLOR_CYAN, true, false);
         } else if (regen) {
+            drawFlowPath(canvas, pathBattToFrontMot, COLOR_GREEN, true, true);
             drawFlowPath(canvas, pathFrontMotToAxle, COLOR_GREEN, true, true);
         } else {
+            drawFlowPath(canvas, pathBattToFrontMot, COLOR_TRACK_IDLE, false, false);
             drawFlowPath(canvas, pathFrontMotToAxle, COLOR_TRACK_IDLE, false, false);
         }
 
-        // 5. Front Axle Split (to FL & FR Wheels)
         int frontAxleColor = regen ? COLOR_GREEN : (engActive ? COLOR_AMBER : (evAssist ? COLOR_CYAN : COLOR_TRACK_IDLE));
         boolean frontAxleActive = (engActive || evAssist || regen);
         drawFlowPath(canvas, pathFrontAxleSplitTop, frontAxleColor, frontAxleActive, regen);
         drawFlowPath(canvas, pathFrontAxleSplitBot, frontAxleColor, frontAxleActive, regen);
 
-        // 6. Battery <-> Rear Motor (E-Four 4WD)
         if (evAssist) {
             drawFlowPath(canvas, pathBattToRearMot, COLOR_CYAN, true, false);
             drawFlowPath(canvas, pathRearMotToAxle, COLOR_CYAN, true, false);
@@ -333,19 +423,17 @@ public class EnergyFlowView extends View {
     }
 
     private void drawFlowPath(Canvas canvas, Path path, int color, boolean active, boolean reverse) {
-        // Base track
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
         paint.setStrokeWidth(active ? 8f : 5f);
         paint.setColor(color);
-        paint.setAlpha(active ? 80 : 255);
+        paint.setAlpha(active ? 85 : 255);
         canvas.drawPath(path, paint);
         paint.setAlpha(255);
 
         if (!active) return;
 
-        // Soft glow
         glowPaint.setStyle(Paint.Style.STROKE);
         glowPaint.setStrokeCap(Paint.Cap.ROUND);
         glowPaint.setStrokeWidth(18f);
@@ -353,7 +441,6 @@ public class EnergyFlowView extends View {
         glowPaint.setAlpha(45);
         canvas.drawPath(path, glowPaint);
 
-        // Animated OEM Chevrons
         pathMeasure.setPath(path, false);
         float len = pathMeasure.getLength();
         if (len <= 0) return;
@@ -395,188 +482,4 @@ public class EnergyFlowView extends View {
         p.lineTo(-size * 0.5f, size * 0.7f);
         canvas.drawPath(p, chevronPaint);
     }
-
-    private void drawAlloyWheel(Canvas canvas, RectF rect, boolean moving) {
-        // Tire outer rubber
-        paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new LinearGradient(rect.left, rect.top, rect.left, rect.bottom,
-                Color.parseColor("#28303D"), Color.parseColor("#0B0E14"), Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(rect, 12f, 12f, paint);
-        paint.setShader(null);
-
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2f);
-        paint.setColor(Color.parseColor("#475873"));
-        canvas.drawRoundRect(rect, 12f, 12f, paint);
-
-        // Moving tire treads
-        if (moving) {
-            paint.setColor(Color.parseColor("#6B82A6"));
-            paint.setStrokeWidth(2f);
-            for (int i = 0; i < 4; i++) {
-                float f = ((1.0f - animPhase) + i / 4.0f) % 1.0f;
-                float tx = rect.left + 8f + f * (rect.width() - 16f);
-                canvas.drawLine(tx, rect.top + 3f, tx, rect.bottom - 3f, paint);
-            }
-        }
-
-        // Alloy Rim center emblem (silver metallic circle with spinning spokes)
-        float r = Math.min(rect.width(), rect.height()) * 0.34f;
-        float cx = rect.centerX();
-        float cy = rect.centerY();
-
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.parseColor("#A8B8D0"));
-        canvas.drawCircle(cx, cy, r, paint);
-
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(1.8f);
-        paint.setColor(Color.parseColor("#243145"));
-
-        canvas.save();
-        canvas.translate(cx, cy);
-        canvas.rotate(wheelAngle);
-        for (int i = 0; i < 5; i++) {
-            canvas.drawLine(0, 0, r * 0.9f, 0, paint);
-            canvas.rotate(72f);
-        }
-        canvas.restore();
     }
-
-    private void drawEngine3D(Canvas canvas) {
-        boolean active = (hybridState.mode == HybridState.Mode.ENGINE_DRIVE ||
-                hybridState.mode == HybridState.Mode.HYBRID_ASSIST ||
-                hybridState.mode == HybridState.Mode.CHARGING_IDLE);
-
-        float l = boxEngine.left, t = boxEngine.top, r = boxEngine.right, b = boxEngine.bottom;
-        float w = boxEngine.width(), h = boxEngine.height();
-
-        // Metallic block shadow/body
-        paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new LinearGradient(l, t, r, b,
-                Color.parseColor("#D5DFED"), Color.parseColor("#5B6E87"), Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(new RectF(l + w * 0.08f, t + h * 0.12f, r - w * 0.08f, b - h * 0.12f), 10f, 10f, paint);
-        paint.setShader(null);
-
-        // Valve cover ribs (V6/I4 look)
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2.2f);
-        paint.setColor(active ? COLOR_AMBER : Color.parseColor("#2F3E54"));
-        canvas.drawRoundRect(new RectF(l + w * 0.08f, t + h * 0.12f, r - w * 0.08f, b - h * 0.12f), 10f, 10f, paint);
-
-        paint.setColor(Color.parseColor("#263447"));
-        for (int i = 1; i <= 3; i++) {
-            float ry = t + h * (0.22f + i * 0.13f);
-            canvas.drawLine(l + w * 0.18f, ry, r - w * 0.18f, ry, paint);
-        }
-
-        // Label below engine
-        textPaint.setTextSize(h * 0.17f);
-        textPaint.setColor(active ? COLOR_AMBER : Color.WHITE);
-        String label = active && hybridState.rpm > 0 ? "ДВС " + hybridState.rpm : "ДВС 2.4L";
-        canvas.drawText(label, boxEngine.centerX(), b + h * 0.14f, textPaint);
-    }
-
-    private void drawElectricMotor3D(Canvas canvas, RectF rect, String label, boolean isFront) {
-        boolean active = (hybridState.mode != HybridState.Mode.STOPPED);
-        if (isFront && hybridState.mode == HybridState.Mode.ENGINE_DRIVE) active = false;
-        if (!isFront && hybridState.mode == HybridState.Mode.CHARGING_IDLE) active = false;
-
-        int accent = (hybridState.mode == HybridState.Mode.REGENERATION) ? COLOR_GREEN :
-                (active ? COLOR_CYAN : Color.parseColor("#475C7A"));
-
-        float l = rect.left + rect.width() * 0.12f;
-        float r = rect.right - rect.width() * 0.12f;
-        float t = rect.top + rect.height() * 0.15f;
-        float b = rect.bottom - rect.height() * 0.15f;
-
-        // Cylindrical metallic housing
-        paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new LinearGradient(l, t, l, b,
-                Color.parseColor("#DCE6F5"), Color.parseColor("#4D5F78"), Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(new RectF(l, t, r, b), 12f, 12f, paint);
-        paint.setShader(null);
-
-        // Cooling fins (vertical stripes)
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(1.5f);
-        paint.setColor(Color.parseColor("#2E3D52"));
-        int fins = 5;
-        for (int i = 1; i < fins; i++) {
-            float fx = l + (r - l) * ((float) i / fins);
-            canvas.drawLine(fx, t + 4f, fx, b - 4f, paint);
-        }
-
-        // Glowing accent ring
-        paint.setStrokeWidth(2.4f);
-        paint.setColor(accent);
-        canvas.drawRoundRect(new RectF(l, t, r, b), 12f, 12f, paint);
-
-        // Label
-        textPaint.setTextSize(rect.height() * 0.15f);
-        textPaint.setColor(active ? accent : Color.WHITE);
-        canvas.drawText(label, rect.centerX(), b + rect.height() * 0.18f, textPaint);
-    }
-
-    private void drawBattery3D(Canvas canvas) {
-        boolean charging = (hybridState.current < -0.5);
-        int border = charging ? COLOR_GREEN : COLOR_CYAN;
-
-        // Metallic Battery Casing
-        paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new LinearGradient(boxBattery.left, boxBattery.top, boxBattery.right, boxBattery.bottom,
-                Color.parseColor("#1B2B45"), Color.parseColor("#0D1729"), Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(boxBattery, 10f, 10f, paint);
-        paint.setShader(null);
-
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2.5f);
-        paint.setColor(border);
-        canvas.drawRoundRect(boxBattery, 10f, 10f, paint);
-
-        // Top Terminals / Cooling Cap
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.parseColor("#8CA1BF"));
-        float capW = boxBattery.width() * 0.22f;
-        canvas.drawRect(boxBattery.left + boxBattery.width() * 0.18f, boxBattery.top - 6f,
-                boxBattery.left + boxBattery.width() * 0.18f + capW, boxBattery.top, paint);
-        canvas.drawRect(boxBattery.right - boxBattery.width() * 0.18f - capW, boxBattery.top - 6f,
-                boxBattery.right - boxBattery.width() * 0.18f, boxBattery.top, paint);
-
-        // Vertical Segmented Bars (bottom to top, like real Toyota monitor)
-        int totalBars = 8;
-        int filledBars = Math.max(1, Math.round((float) (hybridState.soc / 100.0) * totalBars));
-
-        float pad = boxBattery.width() * 0.12f;
-        float barAreaTop = boxBattery.top + boxBattery.height() * 0.22f;
-        float barAreaBot = boxBattery.bottom - boxBattery.height() * 0.08f;
-        float barGap = 4f;
-        float barH = (barAreaBot - barAreaTop - (totalBars - 1) * barGap) / totalBars;
-
-        for (int i = 0; i < totalBars; i++) {
-            int barIdxFromBottom = totalBars - 1 - i;
-            float by = barAreaTop + i * (barH + barGap);
-            RectF br = new RectF(boxBattery.left + pad, by, boxBattery.right - pad, by + barH);
-
-            if (barIdxFromBottom < filledBars) {
-                paint.setColor((barIdxFromBottom < 2) ? Color.parseColor("#FF5252") :
-                        (charging ? COLOR_GREEN : COLOR_CYAN));
-                if (charging) {
-                    float wave = (float) Math.sin((animPhase * Math.PI * 2) - barIdxFromBottom * 0.7);
-                    paint.setAlpha((int) (185 + 70 * wave));
-                }
-            } else {
-                paint.setColor(Color.parseColor("#16233B"));
-                paint.setAlpha(255);
-            }
-            canvas.drawRoundRect(br, 3f, 3f, paint);
-        }
-        paint.setAlpha(255);
-
-        // SOC % Header inside top of battery
-        textPaint.setTextSize(boxBattery.height() * 0.12f);
-        textPaint.setColor(Color.WHITE);
-        canvas.drawText(String.format("ВВБ %.0f%%", hybridState.soc), boxBattery.centerX(),
-                boxBattery.top + boxBattery.height() * 0.15f, textPaint);
-    }
-            }
