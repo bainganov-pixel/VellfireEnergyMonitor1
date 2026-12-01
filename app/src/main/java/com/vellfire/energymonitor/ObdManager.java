@@ -102,17 +102,58 @@ public class ObdManager {
         String devName = device.getName() != null ? device.getName() : "ELM327";
         notifyState(false, "Подключение к " + devName + "…");
 
-        boolean connected = false;
-
-        // Method 1: Standard SPP UUID
         try {
-            socket = device.createRfcommSocketToServiceRecord(SPP_UUID);
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            if (adapter != null && adapter.isDiscovering()) {
+                adapter.cancelDiscovery();
+            }
+        } catch (SecurityException ignored) {}
+
+        boolean connected = false;
+        String lastError = "";
+
+        // Method 1: Insecure SPP UUID (Best for Chinese ELM327 / OBDII 00:1D:A5)
+        try {
+            socket = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
             socket.connect();
             connected = true;
         } catch (Exception e1) {
-            Log.w(TAG, "Standard SPP failed, trying reflection fallback (Channel 1)...", e1);
+            lastError = e1.getMessage();
+            Log.w(TAG, "Insecure SPP failed: " + lastError);
             closeSocket();
-            // Method 2: Reflection fallback on channel 1 (Crucial for Teyes CC3L / UIS7862)
+        }
+
+        // Method 2: Standard Secure SPP UUID
+        if (!connected) {
+            try {
+                socket = device.createRfcommSocketToServiceRecord(SPP_UUID);
+                socket.connect();
+                connected = true;
+            } catch (Exception e2) {
+                lastError = e2.getMessage();
+                Log.w(TAG, "Secure SPP failed: " + lastError);
+                closeSocket();
+            }
+        }
+
+        // Method 3: Reflection Insecure Channel 1 (Crucial for Teyes CC3L / UIS7862)
+        if (!connected) {
+            try {
+                Method m = device.getClass().getMethod("createInsecureRfcommSocket", int.class);
+                socket = (BluetoothSocket) m.invoke(device, 1);
+                if (socket != null) {
+                    socket.connect();
+                    connected = true;
+                }
+            } catch (Exception e3) {
+                lastError = e3.getMessage();
+                Log.w(TAG, "Reflection insecure ch1 failed: " + lastError);
+                closeSocket();
+            }
+        }
+
+        // Method 4: Reflection Secure Channel 1
+        if (!connected) {
             try {
                 Method m = device.getClass().getMethod("createRfcommSocket", int.class);
                 socket = (BluetoothSocket) m.invoke(device, 1);
@@ -120,13 +161,15 @@ public class ObdManager {
                     socket.connect();
                     connected = true;
                 }
-            } catch (Exception e2) {
-                Log.e(TAG, "Reflection socket also failed", e2);
+            } catch (Exception e4) {
+                lastError = e4.getMessage();
+                Log.e(TAG, "All 4 connection methods failed: " + lastError);
+                closeSocket();
             }
         }
 
         if (!connected || socket == null) {
-            notifyState(false, "Не удалось подключиться к " + devName + ". Проверьте питание адаптера");
+            notifyState(false, "Нет связи с " + devName + " (закройте Dr.Prius)");
             return;
         }
 
