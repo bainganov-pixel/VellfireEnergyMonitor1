@@ -29,15 +29,8 @@ public class VellfireObdTest {
     @Test
     public void testParseToyota2101_batteryTelemetry() {
         HybridState state = new HybridState();
-        // Construct mock Toyota 6101 response:
-        // hexData starts after "6101":
-        // bytes 0..7   (chars 0..8):   "00000000"
-        // bytes 8..11  (chars 8..12):  "0B49" -> 2889 / 10.0 = 288.9 V
-        // bytes 12..15 (chars 12..16): "8072" -> (32882 - 32768) / 10.0 = +11.4 A
-        // bytes 16..23 (chars 16..24): "00000000"
-        // bytes 24..25 (chars 24..26): "5D"   -> 93 * 0.5 = 46.5% SOC
-        // padding to >= 40 chars
-        String mockResp = "6101" + "00000000" + "0B49" + "8072" + "00000000" + "5D" + "00000000000000";
+        // Multi-frame ISO-TP response with 0:, 1:, 2: prefixes as returned by ELM327
+        String mockResp = "0:6101000000001:0B49807200002:00005D00000000000000>";
 
         ObdManager.parseToyota2101(mockResp, state);
 
