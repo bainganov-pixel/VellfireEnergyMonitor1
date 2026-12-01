@@ -58,7 +58,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         setContentView(R.layout.activity_main);
 
         initViews();
-        obdManager = new ObdManager(this);
+        obdManager = new ObdManager(this, this);
 
         setupButtons();
         startDemoMode();
