@@ -2,7 +2,15 @@ package com.vellfire.energymonitor;
 
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCallback;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattDescriptor;
+import android.bluetooth.BluetoothGattService;
+import android.bluetooth.BluetoothProfile;
 import android.bluetooth.BluetoothSocket;
+import android.content.Context;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -14,15 +22,39 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 /**
- * Robust OBD-II / ELM327 Communication Manager for Toyota Vellfire ATH20 Hybrid.
- * Optimized for Teyes CC3L / Android 10 head units and Samsung phones.
+ * Full-stack ELM327 Communication Manager (Classic RFCOMM Channels 1-3 + BLE GATT + Toyota ISO-TP).
+ * Built for Toyota Vellfire ATH20 Hybrid on Teyes CC3L & Android 10-15 phones.
  */
 public class ObdManager {
 
     private static final String TAG = "VellfireObd";
     private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
+    private static final UUID CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+
+    // Common BLE OBD2 Service/Characteristic UUIDs (FFF0, FFE0, 18F0, Nordic UART)
+    private static final UUID[] BLE_SERVICES = {
+            UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb"),
+            UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb"),
+            UUID.fromString("000018f0-0000-1000-8000-00805f9b34fb"),
+            UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
+    };
+    private static final UUID[] BLE_WRITE_CHARS = {
+            UUID.fromString("0000fff2-0000-1000-8000-00805f9b34fb"),
+            UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb"),
+            UUID.fromString("00002af1-0000-1000-8000-00805f9b34fb"),
+            UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e")
+    };
+    private static final UUID[] BLE_NOTIFY_CHARS = {
+            UUID.fromString("0000fff1-0000-1000-8000-00805f9b34fb"),
+            UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb"),
+            UUID.fromString("00002af0-0000-1000-8000-00805f9b34fb"),
+            UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e")
+    };
 
     public interface ObdListener {
         void onConnectionStateChanged(boolean connected, String message);
@@ -33,17 +65,27 @@ public class ObdManager {
         void onLog(String line);
     }
 
+    private final Context appContext;
     private final ObdListener listener;
     private DiagnosticListener diagListener;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
+    // Classic SPP state
     private BluetoothSocket socket;
     private InputStream inputStream;
     private OutputStream outputStream;
+
+    // BLE GATT state
+    private BluetoothGatt bluetoothGatt;
+    private BluetoothGattCharacteristic bleWriteChar;
+    private volatile boolean bleReady = false;
+    private final BlockingQueue<String> bleRxQueue = new LinkedBlockingQueue<>();
+
     private Thread workerThread;
     private volatile boolean isRunning = false;
 
-    public ObdManager(ObdListener listener) {
+    public ObdManager(Context context, ObdListener listener) {
+        this.appContext = context.getApplicationContext();
         this.listener = listener;
     }
 
@@ -59,15 +101,11 @@ public class ObdManager {
             Set<BluetoothDevice> paired = adapter.getBondedDevices();
             if (paired != null) {
                 for (BluetoothDevice d : paired) {
-                    if (isObdDevice(d)) {
-                        result.add(d);
-                    }
+                    if (isObdDevice(d)) result.add(d);
                 }
                 if (!onlyObd) {
                     for (BluetoothDevice d : paired) {
-                        if (!result.contains(d)) {
-                            result.add(d);
-                        }
+                        if (!result.contains(d)) result.add(d);
                     }
                 }
             }
@@ -86,18 +124,9 @@ public class ObdManager {
 
     public synchronized void startConnection() {
         List<BluetoothDevice> devices = getPairedObdDevices(true);
+        if (devices.isEmpty()) devices = getPairedObdDevices(false);
         if (devices.isEmpty()) {
-            devices = getPairedObdDevices(false);
-        }
-        if (devices.isEmpty()) {
-            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-            if (adapter == null) {
-                notifyState(false, "Bluetooth не поддерживается");
-            } else if (!adapter.isEnabled()) {
-                notifyState(false, "Включите Bluetooth");
-            } else {
-                notifyState(false, "Нет сопряжённых устройств Bluetooth");
-            }
+            notifyState(false, "Нет сопряжённых устройств Bluetooth");
             return;
         }
         connectToDevice(devices.get(0));
@@ -127,7 +156,8 @@ public class ObdManager {
     }
 
     private void runConnectionLoop(BluetoothDevice device) {
-        String devName = device.getName() != null ? device.getName() : "ELM327";
+        String devName = "ELM327";
+        try { if (device.getName() != null) devName = device.getName(); } catch (SecurityException ignored) {}
         String mac = device.getAddress();
         notifyState(false, "Подключение к " + devName + "…");
         logDiag("Цель: " + devName + " [" + mac + "]");
@@ -140,134 +170,67 @@ public class ObdManager {
             }
         } catch (Exception ignored) {}
 
-        boolean connected = false;
-
-        // Method 1: Insecure SPP UUID (Best for 00:1D:A5 OBDII adapters)
-        logDiag("1) Тест Insecure SPP...");
+        // Auto-bond if device is completely unpaired and Classic
         try {
-            socket = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
-            socket.connect();
-            connected = true;
-            logDiag("-> Insecure SPP: УСПЕХ!");
-        } catch (Exception e1) {
-            logDiag("-> Ошибка: " + e1.getMessage());
-            closeSocket();
-        }
-
-        // Method 2: Secure SPP UUID
-        if (!connected) {
-            logDiag("2) Тест Secure SPP...");
-            try {
-                socket = device.createRfcommSocketToServiceRecord(SPP_UUID);
-                socket.connect();
-                connected = true;
-                logDiag("-> Secure SPP: УСПЕХ!");
-            } catch (Exception e2) {
-                logDiag("-> Ошибка: " + e2.getMessage());
-                closeSocket();
+            if (device.getBondState() == BluetoothDevice.BOND_NONE &&
+                    device.getType() != BluetoothDevice.DEVICE_TYPE_LE) {
+                logDiag("Устройство не сопряжено — запрос сопряжения...");
+                device.createBond();
+                Thread.sleep(1500);
             }
+        } catch (Exception ignored) {}
+
+        boolean classicConnected = tryClassicRfcomm(device);
+        boolean bleConnected = false;
+
+        if (!classicConnected) {
+            logDiag("Classic не ответил — пробуем BLE GATT (BT 4.0)...");
+            bleConnected = tryBleGatt(device);
         }
 
-        // Method 3: Reflection Insecure Channel 1
-        if (!connected) {
-            logDiag("3) Тест Insecure Канал 1...");
-            try {
-                Method m = device.getClass().getMethod("createInsecureRfcommSocket", int.class);
-                socket = (BluetoothSocket) m.invoke(device, 1);
-                if (socket != null) {
-                    socket.connect();
-                    connected = true;
-                    logDiag("-> Канал 1 (Insecure): УСПЕХ!");
-                }
-            } catch (Exception e3) {
-                logDiag("-> Ошибка: " + e3.getMessage());
-                closeSocket();
-            }
-        }
-
-        // Method 4: Reflection Secure Channel 1
-        if (!connected) {
-            logDiag("4) Тест Secure Канал 1...");
-            try {
-                Method m = device.getClass().getMethod("createRfcommSocket", int.class);
-                socket = (BluetoothSocket) m.invoke(device, 1);
-                if (socket != null) {
-                    socket.connect();
-                    connected = true;
-                    logDiag("-> Канал 1 (Secure): УСПЕХ!");
-                }
-            } catch (Exception e4) {
-                logDiag("-> Ошибка: " + e4.getMessage());
-                closeSocket();
-            }
-        }
-
-        // Method 5: Reflection Insecure Channel 2
-        if (!connected) {
-            logDiag("5) Тест Канал 2...");
-            try {
-                Method m = device.getClass().getMethod("createInsecureRfcommSocket", int.class);
-                socket = (BluetoothSocket) m.invoke(device, 2);
-                if (socket != null) {
-                    socket.connect();
-                    connected = true;
-                    logDiag("-> Канал 2: УСПЕХ!");
-                }
-            } catch (Exception e5) {
-                logDiag("-> Ошибка: " + e5.getMessage());
-                closeSocket();
-            }
-        }
-
-        if (!connected || socket == null) {
-            logDiag("ИТОГ: Не удалось открыть сокет.");
+        if (!classicConnected && !bleConnected) {
+            logDiag("ИТОГ: Сокет не открыт ни по Classic, ни по BLE.");
             notifyState(false, "Нет связи с " + devName);
             return;
         }
 
         try {
-            inputStream = socket.getInputStream();
-            outputStream = socket.getOutputStream();
+            if (classicConnected) {
+                inputStream = socket.getInputStream();
+                outputStream = socket.getOutputStream();
+            }
 
             notifyState(true, "Связь: " + devName);
-            logDiag("Инициализация ELM327 (ATZ)...");
+            logDiag("Инициализация ELM327 (ATZ + ATAL + ATSP6)...");
 
-            // 1. Initialize ELM327
             String atzResp = initElm327();
-            logDiag("ATZ ответ: " + (atzResp.isEmpty() ? "(пусто)" : atzResp));
+            logDiag("ATZ: " + (atzResp.isEmpty() ? "(таймаут)" : atzResp));
 
             HybridState state = new HybridState();
             state.isConnected = true;
             state.isDemoMode = false;
 
             boolean supportsToyotaCan = testToyotaCan();
-            logDiag("Toyota Hybrid CAN (7E3): " + (supportsToyotaCan ? "ДА" : "НЕТ (только Mode 01)"));
+            logDiag("Toyota Hybrid CAN (7E3): " + (supportsToyotaCan ? "ДА" : "НЕТ (Mode 01)"));
 
             long lastToyotaPoll = 0;
 
-            while (isRunning && socket != null && socket.isConnected()) {
+            while (isRunning && (bleReady || (socket != null && socket.isConnected()))) {
                 long now = System.currentTimeMillis();
 
-                // 1. Poll RPM & Speed via Standard Mode 01
                 String rpmResp = sendCmd("010C");
                 int rpm = parseRpm(rpmResp);
-                if (rpm >= 0) {
-                    state.rpm = rpm;
-                }
+                if (rpm >= 0) state.rpm = rpm;
 
                 String speedResp = sendCmd("010D");
                 int speed = parseSpeed(speedResp);
-                if (speed >= 0) {
-                    state.speed = speed;
-                }
+                if (speed >= 0) state.speed = speed;
 
-                // 2. Poll Toyota Battery ECU (Mode 21 on Header 7E3 / 7E2) every ~500ms
                 if (supportsToyotaCan && (now - lastToyotaPoll) > 500) {
                     lastToyotaPoll = now;
                     pollToyotaBattery(state);
                 }
 
-                // 3. Compute active hybrid energy flow mode
                 computeHybridFlow(state);
 
                 final HybridState copy = cloneState(state);
@@ -281,21 +244,174 @@ public class ObdManager {
             logDiag("Обрыв связи: " + e.getMessage());
             notifyState(false, "Связь потеряна");
         } finally {
-            closeSocket();
+            closeTransport();
         }
     }
 
+    private boolean tryClassicRfcomm(BluetoothDevice device) {
+        // 1. Insecure SPP UUID
+        logDiag("1) Classic Insecure SPP...");
+        try {
+            socket = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
+            socket.connect();
+            logDiag("-> Insecure SPP: УСПЕХ!");
+            return true;
+        } catch (Exception e) {
+            logDiag("-> " + e.getMessage());
+            closeClassicSocket();
+        }
+
+        // 2. Secure SPP UUID
+        logDiag("2) Classic Secure SPP...");
+        try {
+            socket = device.createRfcommSocketToServiceRecord(SPP_UUID);
+            socket.connect();
+            logDiag("-> Secure SPP: УСПЕХ!");
+            return true;
+        } catch (Exception e) {
+            logDiag("-> " + e.getMessage());
+            closeClassicSocket();
+        }
+
+        // 3. Reflection Insecure & Secure Channels 1..3
+        for (int ch = 1; ch <= 3; ch++) {
+            logDiag("3." + ch + ") RFCOMM Канал " + ch + "...");
+            try {
+                Method m = device.getClass().getMethod("createInsecureRfcommSocket", int.class);
+                socket = (BluetoothSocket) m.invoke(device, ch);
+                if (socket != null) {
+                    socket.connect();
+                    logDiag("-> Канал " + ch + " (Insecure): УСПЕХ!");
+                    return true;
+                }
+            } catch (Exception e) {
+                closeClassicSocket();
+            }
+
+            try {
+                Method m = device.getClass().getMethod("createRfcommSocket", int.class);
+                socket = (BluetoothSocket) m.invoke(device, ch);
+                if (socket != null) {
+                    socket.connect();
+                    logDiag("-> Канал " + ch + " (Secure): УСПЕХ!");
+                    return true;
+                }
+            } catch (Exception e) {
+                logDiag("-> Канал " + ch + ": " + e.getMessage());
+                closeClassicSocket();
+            }
+        }
+        return false;
+    }
+
+    private boolean tryBleGatt(BluetoothDevice device) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return false;
+
+        bleReady = false;
+        bleWriteChar = null;
+        bleRxQueue.clear();
+
+        final Object lock = new Object();
+        final boolean[] finished = {false};
+
+        BluetoothGattCallback gattCallback = new BluetoothGattCallback() {
+            @Override
+            public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    logDiag("BLE: Подключено, поиск сервисов...");
+                    try { gatt.discoverServices(); } catch (SecurityException ignored) {}
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    bleReady = false;
+                    synchronized (lock) { finished[0] = true; lock.notifyAll(); }
+                }
+            }
+
+            @Override
+            public void onServicesDiscovered(BluetoothGatt gatt, int status) {
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    for (int i = 0; i < BLE_SERVICES.length; i++) {
+                        BluetoothGattService svc = gatt.getService(BLE_SERVICES[i]);
+                        if (svc != null) {
+                            BluetoothGattCharacteristic wChar = svc.getCharacteristic(BLE_WRITE_CHARS[i]);
+                            BluetoothGattCharacteristic nChar = svc.getCharacteristic(BLE_NOTIFY_CHARS[i]);
+                            if (wChar != null && nChar != null) {
+                                bleWriteChar = wChar;
+                                try {
+                                    gatt.setCharacteristicNotification(nChar, true);
+                                    BluetoothGattDescriptor desc = nChar.getDescriptor(CCCD_UUID);
+                                    if (desc != null) {
+                                        desc.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                                        gatt.writeDescriptor(desc);
+                                    }
+                                } catch (SecurityException ignored) {}
+                                bleReady = true;
+                                logDiag("BLE: Найден OBD-канал (" + BLE_SERVICES[i].toString().substring(4, 8) + ")");
+                                break;
+                            }
+                        }
+                    }
+                }
+                synchronized (lock) { finished[0] = true; lock.notifyAll(); }
+            }
+
+            @Override
+            public void onCharacteristicChanged(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic) {
+                byte[] val = characteristic.getValue();
+                if (val != null && val.length > 0) {
+                    bleRxQueue.offer(new String(val));
+                }
+            }
+        };
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                bluetoothGatt = device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
+            } else {
+                bluetoothGatt = device.connectGatt(appContext, false, gattCallback);
+            }
+            synchronized (lock) {
+                if (!finished[0]) lock.wait(6000);
+            }
+        } catch (Exception e) {
+            logDiag("BLE ошибка: " + e.getMessage());
+        }
+
+        if (!bleReady) {
+            closeBleGatt();
+            return false;
+        }
+        return true;
+    }
+
     private String initElm327() throws Exception {
+        drainInput();
         String atz = sendCmd("ATZ");
+        if (atz.isEmpty()) {
+            Thread.sleep(500);
+            atz = sendCmd("ATZ");
+        }
         Thread.sleep(600);
-        sendCmd("ATE0");
-        sendCmd("ATL0");
-        sendCmd("ATS0");
-        sendCmd("ATH0");
-        sendCmd("ATAT1");
-        sendCmd("ATSP6");
+        sendCmd("ATE0");    // Echo off
+        sendCmd("ATL0");    // Linefeeds off
+        sendCmd("ATS0");    // Spaces off
+        sendCmd("ATH0");    // Headers off
+        sendCmd("ATAL");    // Allow Long (>7 byte) Toyota Hybrid CAN frames
+        sendCmd("ATCAF1");  // CAN Auto Formatting on
+        sendCmd("ATAT1");   // Adaptive timing
+        sendCmd("ATSP6");   // ISO 15765-4 CAN 11-bit 500k
         Thread.sleep(200);
         return atz;
+    }
+
+    private void drainInput() {
+        try {
+            if (inputStream != null) {
+                while (inputStream.available() > 0) {
+                    inputStream.read();
+                }
+            }
+            bleRxQueue.clear();
+        } catch (Exception ignored) {}
     }
 
     private boolean testToyotaCan() {
@@ -326,12 +442,23 @@ public class ObdManager {
         } catch (Exception ignored) {}
     }
 
+    static String extractToyotaPayload(String rawResp, String servicePrefix) {
+        if (rawResp == null) return "";
+        // Remove whitespace, '>' prompt, and ISO-TP multi-frame prefixes like 0:, 1:, 2:
+        String cleaned = rawResp.replaceAll("\\s+", "")
+                .replaceAll(">", "")
+                .replaceAll("[0-9A-Fa-f]:", "");
+        int idx = cleaned.indexOf(servicePrefix);
+        if (idx >= 0) {
+            return cleaned.substring(idx + servicePrefix.length());
+        }
+        return "";
+    }
+
     static void parseToyota2101(String resp, HybridState state) {
         try {
-            int idx = resp.indexOf("6101");
-            if (idx >= 0 && resp.length() >= idx + 40) {
-                String hexData = resp.substring(idx + 4);
-
+            String hexData = extractToyotaPayload(resp, "6101");
+            if (hexData.length() >= 40) {
                 if (hexData.length() >= 28) {
                     int socRaw = Integer.parseInt(hexData.substring(24, 26), 16);
                     double calculatedSoc = socRaw * 0.5;
@@ -381,6 +508,9 @@ public class ObdManager {
     }
 
     private synchronized String sendCmd(String cmd) {
+        if (bleReady && bluetoothGatt != null && bleWriteChar != null) {
+            return sendBleCmd(cmd);
+        }
         if (outputStream == null || inputStream == null) return "";
         try {
             outputStream.write((cmd + "\r").getBytes());
@@ -390,7 +520,7 @@ public class ObdManager {
             byte[] buf = new byte[256];
             long start = System.currentTimeMillis();
 
-            while ((System.currentTimeMillis() - start) < 1200) {
+            while ((System.currentTimeMillis() - start) < 1500) {
                 if (inputStream.available() > 0) {
                     int read = inputStream.read(buf);
                     if (read > 0) {
@@ -400,6 +530,27 @@ public class ObdManager {
                     }
                 } else {
                     Thread.sleep(15);
+                }
+            }
+            return sb.toString().replaceAll("\\s+", "");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String sendBleCmd(String cmd) {
+        try {
+            bleRxQueue.clear();
+            bleWriteChar.setValue((cmd + "\r").getBytes());
+            bluetoothGatt.writeCharacteristic(bleWriteChar);
+
+            StringBuilder sb = new StringBuilder();
+            long deadline = System.currentTimeMillis() + 1600;
+            while (System.currentTimeMillis() < deadline) {
+                String chunk = bleRxQueue.poll(100, TimeUnit.MILLISECONDS);
+                if (chunk != null) {
+                    sb.append(chunk);
+                    if (chunk.contains(">")) break;
                 }
             }
             return sb.toString().replaceAll("\\s+", "");
@@ -450,10 +601,15 @@ public class ObdManager {
             workerThread.interrupt();
             workerThread = null;
         }
-        closeSocket();
+        closeTransport();
     }
 
-    private void closeSocket() {
+    private void closeTransport() {
+        closeClassicSocket();
+        closeBleGatt();
+    }
+
+    private void closeClassicSocket() {
         try {
             if (socket != null) socket.close();
         } catch (Exception ignored) {}
@@ -462,7 +618,19 @@ public class ObdManager {
         outputStream = null;
     }
 
+    private void closeBleGatt() {
+        bleReady = false;
+        bleWriteChar = null;
+        try {
+            if (bluetoothGatt != null) {
+                bluetoothGatt.disconnect();
+                bluetoothGatt.close();
+            }
+        } catch (Exception ignored) {}
+        bluetoothGatt = null;
+    }
+
     private void notifyState(boolean connected, String message) {
         mainHandler.post(() -> listener.onConnectionStateChanged(connected, message));
     }
-}
+                    }
