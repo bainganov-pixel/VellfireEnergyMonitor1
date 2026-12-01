@@ -1,6 +1,8 @@
 package com.vellfire.energymonitor;
 
 import android.Manifest;
+import android.app.AlertDialog;
+import android.bluetooth.BluetoothDevice;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Build;
@@ -8,7 +10,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -208,8 +214,87 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         if (!perms.isEmpty()) {
             ActivityCompat.requestPermissions(this, perms.toArray(new String[0]), 101);
         } else {
-            obdManager.startConnection();
+            showObdConnectionDialog();
         }
+    }
+
+    private void showObdConnectionDialog() {
+        List<BluetoothDevice> devices = obdManager.getPairedObdDevices();
+        if (devices.isEmpty()) {
+            Toast.makeText(this, "Нет сопряжённых Bluetooth-устройств! Сопрягите OBDII (PIN 1234).", Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setBackgroundColor(Color.parseColor("#0D1526"));
+        container.setPadding(24, 20, 24, 16);
+
+        TextView title = new TextView(this);
+        title.setText("Выберите ELM327 / Тест подключения");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(16f);
+        title.setPadding(0, 0, 0, 12);
+        container.addView(title);
+
+        List<String> labels = new ArrayList<>();
+        for (BluetoothDevice d : devices) {
+            String name = "Unknown";
+            try { name = d.getName() != null ? d.getName() : "Unknown"; } catch (SecurityException ignored) {}
+            labels.add(name + "  [" + d.getAddress() + "]");
+        }
+
+        ListView listView = new ListView(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels) {
+            @NonNull
+            @Override
+            public View getView(int position, View convertView, @NonNull android.view.ViewGroup parent) {
+                View v = super.getView(position, convertView, parent);
+                TextView tv = v.findViewById(android.R.id.text1);
+                tv.setTextColor(Color.WHITE);
+                tv.setTextSize(14f);
+                return v;
+            }
+        };
+        listView.setAdapter(adapter);
+        listView.setBackgroundColor(Color.parseColor("#13203B"));
+        LinearLayout.LayoutParams lpList = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 240);
+        container.addView(listView, lpList);
+
+        TextView logView = new TextView(this);
+        logView.setTextColor(Color.parseColor("#00E5FF"));
+        logView.setTextSize(12f);
+        logView.setPadding(8, 12, 8, 8);
+        logView.setText("Нажмите на устройство (например, OBDII) для запуска теста подключения…");
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(logView);
+        LinearLayout.LayoutParams lpScroll = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 220);
+        container.addView(scroll, lpScroll);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setView(container)
+                .setNegativeButton("Закрыть", (d, w) -> obdManager.setDiagnosticListener(null))
+                .create();
+
+        obdManager.setDiagnosticListener(line -> {
+            logView.append("\n" + line);
+            scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+            if (line.contains("Toyota Hybrid CAN") && dialog.isShowing()) {
+                demoHandler.postDelayed(() -> {
+                    if (dialog.isShowing()) dialog.dismiss();
+                }, 1500);
+            }
+        });
+
+        listView.setOnItemClickListener((parent, view, position, id) -> {
+            logView.setText("Запуск теста подключения...");
+            obdManager.connectToDevice(devices.get(position));
+        });
+
+        dialog.show();
     }
 
     @Override
@@ -221,7 +306,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
                 if (r != PackageManager.PERMISSION_GRANTED) allGranted = false;
             }
             if (allGranted) {
-                obdManager.startConnection();
+                showObdConnectionDialog();
             } else {
                 Toast.makeText(this, "Требуются разрешения Bluetooth для связи с ELM327", Toast.LENGTH_LONG).show();
             }
