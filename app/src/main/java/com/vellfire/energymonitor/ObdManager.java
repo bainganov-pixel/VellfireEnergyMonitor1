@@ -10,17 +10,14 @@ import android.util.Log;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
 /**
  * Robust OBD-II / ELM327 Communication Manager for Toyota Vellfire ATH20 Hybrid.
- * Optimized for Teyes CC3L / Android 10 head units.
- * Supports:
- * - Standard RFCOMM SPP and Reflection socket fallback (essential for UIS7862 / Chinese head units)
- * - Toyota CAN Mode 21 Hybrid PIDs (ATSH 7E2 / 7E3) to read real Battery SOC, Voltage, Current
- * - Standard Mode 01 fallback (010C RPM, 010D Speed)
- * - Auto-reconnect and graceful error recovery
+ * Optimized for Teyes CC3L / Android 10 head units and Samsung phones.
  */
 public class ObdManager {
 
@@ -32,7 +29,12 @@ public class ObdManager {
         void onDataReceived(HybridState state);
     }
 
+    public interface DiagnosticListener {
+        void onLog(String line);
+    }
+
     private final ObdListener listener;
+    private DiagnosticListener diagListener;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private BluetoothSocket socket;
@@ -45,131 +47,169 @@ public class ObdManager {
         this.listener = listener;
     }
 
-    public synchronized void startConnection() {
+    public void setDiagnosticListener(DiagnosticListener diagListener) {
+        this.diagListener = diagListener;
+    }
+
+    public List<BluetoothDevice> getPairedObdDevices() {
+        List<BluetoothDevice> result = new ArrayList<>();
         BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-        if (adapter == null) {
-            notifyState(false, "Bluetooth не поддерживается устройством");
-            return;
-        }
-
-        if (!adapter.isEnabled()) {
-            notifyState(false, "Включите Bluetooth в настройках магнитолы");
-            return;
-        }
-
-        // Find paired OBD adapter (Doctor Prius already paired with it)
-        BluetoothDevice targetDevice = null;
+        if (adapter == null) return result;
         try {
-            Set<BluetoothDevice> pairedDevices = adapter.getBondedDevices();
-            if (pairedDevices != null && !pairedDevices.isEmpty()) {
-                for (BluetoothDevice device : pairedDevices) {
-                    String name = device.getName();
-                    if (name != null) {
-                        String lower = name.toLowerCase();
-                        if (lower.contains("obd") || lower.contains("elm") ||
-                            lower.contains("v-link") || lower.contains("car") ||
-                            lower.contains("link") || lower.contains("viecar")) {
-                            targetDevice = device;
-                            break;
-                        }
+            Set<BluetoothDevice> paired = adapter.getBondedDevices();
+            if (paired != null) {
+                // Put OBD/ELM devices first
+                for (BluetoothDevice d : paired) {
+                    String n = d.getName() != null ? d.getName().toLowerCase() : "";
+                    if (n.contains("obd") || n.contains("elm") || n.contains("v-link") || n.contains("viecar")) {
+                        result.add(d);
                     }
                 }
-                // Fallback to first paired device if no explicit name match
-                if (targetDevice == null) {
-                    targetDevice = pairedDevices.iterator().next();
+                for (BluetoothDevice d : paired) {
+                    if (!result.contains(d)) {
+                        result.add(d);
+                    }
                 }
             }
-        } catch (SecurityException se) {
-            notifyState(false, "Требуется разрешение Bluetooth");
+        } catch (SecurityException ignored) {}
+        return result;
+    }
+
+    public synchronized void startConnection() {
+        List<BluetoothDevice> devices = getPairedObdDevices();
+        if (devices.isEmpty()) {
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            if (adapter == null) {
+                notifyState(false, "Bluetooth не поддерживается");
+            } else if (!adapter.isEnabled()) {
+                notifyState(false, "Включите Bluetooth");
+            } else {
+                notifyState(false, "Нет сопряжённых устройств Bluetooth");
+            }
+            return;
+        }
+        connectToDevice(devices.get(0));
+    }
+
+    public synchronized void connectToDevice(BluetoothDevice device) {
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null || !adapter.isEnabled()) {
+            notifyState(false, "Включите Bluetooth");
             return;
         }
 
-        if (targetDevice == null) {
-            notifyState(false, "ELM327 не сопряжён. Сопрягите его в меню Bluetooth магнитолы (PIN 1234)");
-            return;
-        }
-
-        final BluetoothDevice deviceToConnect = targetDevice;
         stop();
-
         isRunning = true;
-        workerThread = new Thread(() -> runConnectionLoop(deviceToConnect));
+        workerThread = new Thread(() -> runConnectionLoop(device));
         workerThread.setName("VellfireObdWorker");
         workerThread.start();
     }
 
+    private void logDiag(String msg) {
+        Log.i(TAG, msg);
+        if (diagListener != null) {
+            mainHandler.post(() -> {
+                if (diagListener != null) diagListener.onLog(msg);
+            });
+        }
+    }
+
     private void runConnectionLoop(BluetoothDevice device) {
         String devName = device.getName() != null ? device.getName() : "ELM327";
+        String mac = device.getAddress();
         notifyState(false, "Подключение к " + devName + "…");
+        logDiag("Цель: " + devName + " [" + mac + "]");
 
         try {
             BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
             if (adapter != null && adapter.isDiscovering()) {
                 adapter.cancelDiscovery();
+                Thread.sleep(200);
             }
-        } catch (SecurityException ignored) {}
+        } catch (Exception ignored) {}
 
         boolean connected = false;
-        String lastError = "";
 
-        // Method 1: Insecure SPP UUID (Best for Chinese ELM327 / OBDII 00:1D:A5)
+        // Method 1: Insecure SPP UUID (Best for 00:1D:A5 OBDII adapters)
+        logDiag("1) Тест Insecure SPP...");
         try {
             socket = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
             socket.connect();
             connected = true;
+            logDiag("-> Insecure SPP: УСПЕХ!");
         } catch (Exception e1) {
-            lastError = e1.getMessage();
-            Log.w(TAG, "Insecure SPP failed: " + lastError);
+            logDiag("-> Ошибка: " + e1.getMessage());
             closeSocket();
         }
 
-        // Method 2: Standard Secure SPP UUID
+        // Method 2: Secure SPP UUID
         if (!connected) {
+            logDiag("2) Тест Secure SPP...");
             try {
                 socket = device.createRfcommSocketToServiceRecord(SPP_UUID);
                 socket.connect();
                 connected = true;
+                logDiag("-> Secure SPP: УСПЕХ!");
             } catch (Exception e2) {
-                lastError = e2.getMessage();
-                Log.w(TAG, "Secure SPP failed: " + lastError);
+                logDiag("-> Ошибка: " + e2.getMessage());
                 closeSocket();
             }
         }
 
-        // Method 3: Reflection Insecure Channel 1 (Crucial for Teyes CC3L / UIS7862)
+        // Method 3: Reflection Insecure Channel 1
         if (!connected) {
+            logDiag("3) Тест Insecure Канал 1...");
             try {
                 Method m = device.getClass().getMethod("createInsecureRfcommSocket", int.class);
                 socket = (BluetoothSocket) m.invoke(device, 1);
                 if (socket != null) {
                     socket.connect();
                     connected = true;
+                    logDiag("-> Канал 1 (Insecure): УСПЕХ!");
                 }
             } catch (Exception e3) {
-                lastError = e3.getMessage();
-                Log.w(TAG, "Reflection insecure ch1 failed: " + lastError);
+                logDiag("-> Ошибка: " + e3.getMessage());
                 closeSocket();
             }
         }
 
         // Method 4: Reflection Secure Channel 1
         if (!connected) {
+            logDiag("4) Тест Secure Канал 1...");
             try {
                 Method m = device.getClass().getMethod("createRfcommSocket", int.class);
                 socket = (BluetoothSocket) m.invoke(device, 1);
                 if (socket != null) {
                     socket.connect();
                     connected = true;
+                    logDiag("-> Канал 1 (Secure): УСПЕХ!");
                 }
             } catch (Exception e4) {
-                lastError = e4.getMessage();
-                Log.e(TAG, "All 4 connection methods failed: " + lastError);
+                logDiag("-> Ошибка: " + e4.getMessage());
+                closeSocket();
+            }
+        }
+
+        // Method 5: Reflection Insecure Channel 2
+        if (!connected) {
+            logDiag("5) Тест Канал 2...");
+            try {
+                Method m = device.getClass().getMethod("createInsecureRfcommSocket", int.class);
+                socket = (BluetoothSocket) m.invoke(device, 2);
+                if (socket != null) {
+                    socket.connect();
+                    connected = true;
+                    logDiag("-> Канал 2: УСПЕХ!");
+                }
+            } catch (Exception e5) {
+                logDiag("-> Ошибка: " + e5.getMessage());
                 closeSocket();
             }
         }
 
         if (!connected || socket == null) {
-            notifyState(false, "Нет связи с " + devName + " (закройте Dr.Prius)");
+            logDiag("ИТОГ: Не удалось открыть сокет.");
+            notifyState(false, "Нет связи с " + devName);
             return;
         }
 
@@ -177,17 +217,19 @@ public class ObdManager {
             inputStream = socket.getInputStream();
             outputStream = socket.getOutputStream();
 
-            notifyState(true, "Связь установлена: " + devName);
+            notifyState(true, "Связь: " + devName);
+            logDiag("Инициализация ELM327 (ATZ)...");
 
             // 1. Initialize ELM327
-            initElm327();
+            String atzResp = initElm327();
+            logDiag("ATZ ответ: " + (atzResp.isEmpty() ? "(пусто)" : atzResp));
 
             HybridState state = new HybridState();
             state.isConnected = true;
             state.isDemoMode = false;
 
             boolean supportsToyotaCan = testToyotaCan();
-            Log.i(TAG, "Toyota Hybrid CAN support: " + supportsToyotaCan);
+            logDiag("Toyota Hybrid CAN (7E3): " + (supportsToyotaCan ? "ДА" : "НЕТ (только Mode 01)"));
 
             long lastToyotaPoll = 0;
 
@@ -216,7 +258,6 @@ public class ObdManager {
                 // 3. Compute active hybrid energy flow mode
                 computeHybridFlow(state);
 
-                // Send live state to UI
                 final HybridState copy = cloneState(state);
                 mainHandler.post(() -> listener.onDataReceived(copy));
 
@@ -225,33 +266,33 @@ public class ObdManager {
 
         } catch (Exception e) {
             Log.e(TAG, "OBD loop exception", e);
-            notifyState(false, "Связь потеряна: " + e.getMessage());
+            logDiag("Обрыв связи: " + e.getMessage());
+            notifyState(false, "Связь потеряна");
         } finally {
             closeSocket();
         }
     }
 
-    private void initElm327() throws Exception {
-        sendCmd("ATZ");     // Reset
+    private String initElm327() throws Exception {
+        String atz = sendCmd("ATZ");
         Thread.sleep(600);
-        sendCmd("ATE0");    // Echo off
-        sendCmd("ATL0");    // Linefeeds off
-        sendCmd("ATS0");    // Spaces off
-        sendCmd("ATH0");    // Headers off for standard queries
-        sendCmd("ATAT1");   // Adaptive timing on
-        sendCmd("ATSP6");   // Protocol 6 = ISO 15765-4 CAN 11-bit 500k (Toyota standard)
+        sendCmd("ATE0");
+        sendCmd("ATL0");
+        sendCmd("ATS0");
+        sendCmd("ATH0");
+        sendCmd("ATAT1");
+        sendCmd("ATSP6");
         Thread.sleep(200);
+        return atz;
     }
 
     private boolean testToyotaCan() {
         try {
-            // Set header to Hybrid Battery ECU (7E3) or HV ECU (7E2)
             sendCmd("ATSH7E3");
-            sendCmd("ATCRA7EB"); // Listen to 7EB response
+            sendCmd("ATCRA7EB");
             String resp = sendCmd("2101");
-            // Reset header back to standard OBD
             sendCmd("ATSH7DF");
-            sendCmd("ATAR");     // Auto receive
+            sendCmd("ATAR");
             return resp != null && (resp.contains("6101") || resp.length() > 8);
         } catch (Exception e) {
             return false;
@@ -268,7 +309,6 @@ public class ObdManager {
                 parseToyota2101(resp, state);
             }
 
-            // Restore header for RPM queries
             sendCmd("ATSH7DF");
             sendCmd("ATAR");
         } catch (Exception ignored) {}
@@ -280,7 +320,6 @@ public class ObdManager {
             if (idx >= 0 && resp.length() >= idx + 40) {
                 String hexData = resp.substring(idx + 4);
 
-                // Extract battery SOC (0..100%)
                 if (hexData.length() >= 28) {
                     int socRaw = Integer.parseInt(hexData.substring(24, 26), 16);
                     double calculatedSoc = socRaw * 0.5;
@@ -289,7 +328,6 @@ public class ObdManager {
                     }
                 }
 
-                // Extract pack voltage (240V - 310V for 2012 ATH20 204-cell NiMH)
                 if (hexData.length() >= 16) {
                     int vRaw = Integer.parseInt(hexData.substring(8, 12), 16);
                     double v = vRaw / 10.0;
@@ -298,7 +336,6 @@ public class ObdManager {
                     }
                 }
 
-                // Extract battery current (signed)
                 if (hexData.length() >= 20) {
                     int cRaw = Integer.parseInt(hexData.substring(12, 16), 16);
                     double c = (cRaw - 32768) / 10.0;
