@@ -40,6 +40,26 @@ public class VellfireObdTest {
     }
 
     @Test
+    public void testParseToyota21CE_and_21CF() {
+        HybridState state = new HybridState();
+        // SOC=46.5% (5D), Current=+11.4A (7B8C), 17 blocks x 17.00V (86A4) = 289.0V
+        StringBuilder ce = new StringBuilder("0:61CE5D7B8C");
+        for (int i = 0; i < 17; i++) {
+            ce.append("86A4");
+        }
+        ObdManager.parseToyota21CE(ce.toString(), state);
+
+        assertEquals(46.5, state.soc, 0.01);
+        assertEquals(11.4, state.current, 0.01);
+        assertEquals(289.0, state.voltage, 0.05);
+
+        // 21CF: 10 dummy bytes (20 hex chars) + 89C4 (25.0 °C)
+        String cf = "0:61CF" + "00000000000000000000" + "89C4" + "0000";
+        ObdManager.parseToyota21CF(cf, state);
+        assertEquals(25.0, state.batteryTemp, 0.05);
+    }
+
+    @Test
     public void testHybridFlow_evDriveAndRegeneration() {
         HybridState state = new HybridState();
 
