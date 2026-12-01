@@ -4,6 +4,9 @@ import android.Manifest;
 import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanResult;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -267,10 +270,14 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
                 LinearLayout.LayoutParams.MATCH_PARENT, 240);
         container.addView(listView, lpList);
 
-        // Pre-fill paired devices first
-        for (BluetoothDevice d : obdManager.getPairedObdDevices()) {
-            String name = "Unknown";
-            try { name = d.getName() != null ? d.getName() : "Без имени"; } catch (SecurityException ignored) {}
+        // Pre-fill ONLY OBD/ELM paired devices (Dr. Prius style - no clutter!)
+        List<BluetoothDevice> obdPaired = obdManager.getPairedObdDevices(true);
+        if (obdPaired.isEmpty()) {
+            obdPaired = obdManager.getPairedObdDevices(false);
+        }
+        for (BluetoothDevice d : obdPaired) {
+            String name = "OBD";
+            try { name = d.getName() != null ? d.getName() : "OBD"; } catch (SecurityException ignored) {}
             devices.add(d);
             labels.add("[Сохранён] " + name + "  [" + d.getAddress() + "]");
         }
@@ -280,7 +287,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         logView.setTextColor(Color.parseColor("#00E5FF"));
         logView.setTextSize(12f);
         logView.setPadding(8, 12, 8, 8);
-        logView.setText("Идёт поиск устройств рядом… Нажмите на нужный адаптер (например, OBDII).");
+        logView.setText("Показаны только OBD/ELM адаптеры. Идёт поиск рядом (Classic + BLE)…");
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(logView);
@@ -288,40 +295,64 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
                 LinearLayout.LayoutParams.MATCH_PARENT, 200);
         container.addView(scroll, lpScroll);
 
+        final Runnable[] refreshHolder = new Runnable[1];
+        final android.widget.AdapterView<?> unused = null;
+
+        final Object lock = new Object();
+        final java.util.List<String> seenMacs = new ArrayList<>();
+        for (BluetoothDevice d : devices) {
+            if (d.getAddress() != null) seenMacs.add(d.getAddress());
+        }
+
+        final class DeviceAdder {
+            void add(BluetoothDevice device, String tag) {
+                if (device == null) return;
+                String mac = device.getAddress();
+                if (mac == null) return;
+                for (int i = 0; i < devices.size(); i++) {
+                    if (mac.equals(devices.get(i).getAddress())) {
+                        String cur = labels.get(i);
+                        if (cur.startsWith("[Сохранён]")) {
+                            labels.set(i, cur.replace("[Сохранён]", "[В ЭФИРЕ]"));
+                            adapter.notifyDataSetChanged();
+                        }
+                        return;
+                    }
+                }
+                if (!ObdManager.isObdDevice(device)) return;
+
+                String name = "OBD";
+                try { if (device.getName() != null) name = device.getName(); } catch (SecurityException ignored) {}
+                devices.add(0, device);
+                labels.add(0, "[" + tag + "] " + name + "  [" + mac + "]");
+                adapter.notifyDataSetChanged();
+            }
+        }
+        final DeviceAdder deviceAdder = new DeviceAdder();
+
         final BroadcastReceiver discoveryReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
                 String action = intent.getAction();
                 if (BluetoothDevice.ACTION_FOUND.equals(action)) {
                     BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
-                    if (device == null) return;
-                    String mac = device.getAddress();
-                    for (BluetoothDevice existing : devices) {
-                        if (existing.getAddress().equals(mac)) return; // Already in list
-                    }
-                    String name = "Без имени";
-                    try {
-                        if (device.getName() != null && !device.getName().isEmpty()) {
-                            name = device.getName();
-                        }
-                    } catch (SecurityException ignored) {}
-
-                    // Put OBD/ELM devices near the top
-                    String label = "[Найден] " + name + "  [" + mac + "]";
-                    String lower = name.toLowerCase();
-                    if (lower.contains("obd") || lower.contains("elm") || lower.contains("v-link")) {
-                        devices.add(0, device);
-                        labels.add(0, label);
-                    } else {
-                        devices.add(device);
-                        labels.add(label);
-                    }
-                    adapter.notifyDataSetChanged();
+                    deviceAdder.add(device, "Найден");
                 } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
-                    title.setText("Выберите устройство (поиск завершён):");
+                    title.setText("Выберите ELM327 (поиск завершён):");
                 }
             }
         };
+
+        // Also scan BLE (BT 4.0) devices simultaneously
+        final BluetoothLeScanner bleScanner = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) ? btAdapter.getBluetoothLeScanner() : null;
+        final ScanCallback bleCallback = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) ? new ScanCallback() {
+            @Override
+            public void onScanResult(int callbackType, ScanResult result) {
+                if (result != null && result.getDevice() != null) {
+                    deviceAdder.add(result.getDevice(), "BLE");
+                }
+            }
+        } : null;
 
         IntentFilter filter = new IntentFilter();
         filter.addAction(BluetoothDevice.ACTION_FOUND);
@@ -331,6 +362,9 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         try {
             if (btAdapter.isDiscovering()) btAdapter.cancelDiscovery();
             btAdapter.startDiscovery();
+            if (bleScanner != null && bleCallback != null) {
+                bleScanner.startScan(bleCallback);
+            }
         } catch (SecurityException se) {
             title.setText("Нет прав на поиск Bluetooth");
         }
@@ -338,6 +372,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setView(container)
                 .setPositiveButton("Сканировать снова", null)
+                .setNeutralButton("Все BT", null)
                 .setNegativeButton("Закрыть", (d, w) -> {})
                 .create();
 
@@ -345,6 +380,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
             obdManager.setDiagnosticListener(null);
             try {
                 if (btAdapter.isDiscovering()) btAdapter.cancelDiscovery();
+                if (bleScanner != null && bleCallback != null) bleScanner.stopScan(bleCallback);
             } catch (SecurityException ignored) {}
             try {
                 unregisterReceiver(discoveryReceiver);
@@ -364,6 +400,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         listView.setOnItemClickListener((parent, view, position, id) -> {
             try {
                 if (btAdapter.isDiscovering()) btAdapter.cancelDiscovery();
+                if (bleScanner != null && bleCallback != null) bleScanner.stopScan(bleCallback);
             } catch (SecurityException ignored) {}
             title.setText("Подключение…");
             logView.setText("Запуск теста подключения...");
@@ -372,13 +409,32 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
 
         dialog.show();
 
-        // Keep dialog open when pressing "Сканировать снова"
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            title.setText("🔍 Поиск ELM327 по Bluetooth…");
+            title.setText("🔍 Поиск ELM327 (Classic + BLE)…");
             try {
                 if (btAdapter.isDiscovering()) btAdapter.cancelDiscovery();
                 btAdapter.startDiscovery();
+                if (bleScanner != null && bleCallback != null) {
+                    bleScanner.stopScan(bleCallback);
+                    bleScanner.startScan(bleCallback);
+                }
             } catch (SecurityException ignored) {}
+        });
+
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            for (BluetoothDevice d : obdManager.getPairedObdDevices(false)) {
+                boolean exists = false;
+                for (BluetoothDevice ex : devices) {
+                    if (ex.getAddress().equals(d.getAddress())) { exists = true; break; }
+                }
+                if (!exists) {
+                    String name = "BT";
+                    try { name = d.getName() != null ? d.getName() : "BT"; } catch (SecurityException ignored) {}
+                    devices.add(d);
+                    labels.add("[Другое] " + name + "  [" + d.getAddress() + "]");
+                }
+            }
+            adapter.notifyDataSetChanged();
         });
     }
 
@@ -423,4 +479,4 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
             obdManager.stop();
         }
     }
-}
+                                  }
