@@ -305,10 +305,17 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         }
 
         final class DeviceAdder {
-            void add(BluetoothDevice device, String tag) {
+            void add(BluetoothDevice device, String extraName, String tag, boolean allowUnknown) {
                 if (device == null) return;
                 String mac = device.getAddress();
                 if (mac == null) return;
+
+                String name = extraName;
+                if (name == null || name.isEmpty()) {
+                    try { name = device.getName(); } catch (SecurityException ignored) {}
+                }
+                if (name == null || name.isEmpty()) name = "Устройство";
+
                 for (int i = 0; i < devices.size(); i++) {
                     if (mac.equals(devices.get(i).getAddress())) {
                         String cur = labels.get(i);
@@ -319,12 +326,21 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
                         return;
                     }
                 }
-                if (!ObdManager.isObdDevice(device)) return;
 
-                String name = "OBD";
-                try { if (device.getName() != null) name = device.getName(); } catch (SecurityException ignored) {}
-                devices.add(0, device);
-                labels.add(0, "[" + tag + "] " + name + "  [" + mac + "]");
+                boolean isObd = ObdManager.isObdDevice(device) ||
+                        name.toLowerCase().contains("obd") ||
+                        name.toLowerCase().contains("elm") ||
+                        name.toLowerCase().contains("v-link");
+
+                if (!isObd && !allowUnknown) return;
+
+                if (isObd) {
+                    devices.add(0, device);
+                    labels.add(0, "[" + tag + "] " + name + "  [" + mac + "]");
+                } else {
+                    devices.add(device);
+                    labels.add("[" + tag + "] " + name + "  [" + mac + "]");
+                }
                 adapter.notifyDataSetChanged();
             }
         }
@@ -336,7 +352,9 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
                 String action = intent.getAction();
                 if (BluetoothDevice.ACTION_FOUND.equals(action)) {
                     BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
-                    deviceAdder.add(device, "Найден");
+                    String extraName = intent.getStringExtra(BluetoothDevice.EXTRA_NAME);
+                    // Show all discovered Classic BT devices so none are silently filtered out
+                    deviceAdder.add(device, extraName, "Найден", true);
                 } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
                     title.setText("Выберите ELM327 (поиск завершён):");
                 }
@@ -349,7 +367,8 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
             @Override
             public void onScanResult(int callbackType, ScanResult result) {
                 if (result != null && result.getDevice() != null) {
-                    deviceAdder.add(result.getDevice(), "BLE");
+                    String recName = (result.getScanRecord() != null) ? result.getScanRecord().getDeviceName() : null;
+                    deviceAdder.add(result.getDevice(), recName, "BLE", false);
                 }
             }
         } : null;
@@ -479,4 +498,4 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
             obdManager.stop();
         }
     }
-                                  }
+        }
