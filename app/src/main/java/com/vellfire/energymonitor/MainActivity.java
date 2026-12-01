@@ -2,7 +2,12 @@ package com.vellfire.energymonitor;
 
 import android.Manifest;
 import android.app.AlertDialog;
+import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Build;
@@ -219,9 +224,13 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
     }
 
     private void showObdConnectionDialog() {
-        List<BluetoothDevice> devices = obdManager.getPairedObdDevices();
-        if (devices.isEmpty()) {
-            Toast.makeText(this, "Нет сопряжённых Bluetooth-устройств! Сопрягите OBDII (PIN 1234).", Toast.LENGTH_LONG).show();
+        BluetoothAdapter btAdapter = BluetoothAdapter.getDefaultAdapter();
+        if (btAdapter == null) {
+            Toast.makeText(this, "Bluetooth не поддерживается устройством", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!btAdapter.isEnabled()) {
+            Toast.makeText(this, "Включите Bluetooth в настройках!", Toast.LENGTH_LONG).show();
             return;
         }
 
@@ -231,18 +240,14 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         container.setPadding(24, 20, 24, 16);
 
         TextView title = new TextView(this);
-        title.setText("Выберите ELM327 / Тест подключения");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(16f);
-        title.setPadding(0, 0, 0, 12);
+        title.setText("🔍 Поиск ELM327 по Bluetooth…");
+        title.setTextColor(Color.parseColor("#00E5FF"));
+        title.setTextSize(15f);
+        title.setPadding(0, 0, 0, 10);
         container.addView(title);
 
+        List<BluetoothDevice> devices = new ArrayList<>();
         List<String> labels = new ArrayList<>();
-        for (BluetoothDevice d : devices) {
-            String name = "Unknown";
-            try { name = d.getName() != null ? d.getName() : "Unknown"; } catch (SecurityException ignored) {}
-            labels.add(name + "  [" + d.getAddress() + "]");
-        }
 
         ListView listView = new ListView(this);
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels) {
@@ -252,7 +257,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
                 View v = super.getView(position, convertView, parent);
                 TextView tv = v.findViewById(android.R.id.text1);
                 tv.setTextColor(Color.WHITE);
-                tv.setTextSize(14f);
+                tv.setTextSize(13.5f);
                 return v;
             }
         };
@@ -262,22 +267,89 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
                 LinearLayout.LayoutParams.MATCH_PARENT, 240);
         container.addView(listView, lpList);
 
+        // Pre-fill paired devices first
+        for (BluetoothDevice d : obdManager.getPairedObdDevices()) {
+            String name = "Unknown";
+            try { name = d.getName() != null ? d.getName() : "Без имени"; } catch (SecurityException ignored) {}
+            devices.add(d);
+            labels.add("[Сохранён] " + name + "  [" + d.getAddress() + "]");
+        }
+        adapter.notifyDataSetChanged();
+
         TextView logView = new TextView(this);
         logView.setTextColor(Color.parseColor("#00E5FF"));
         logView.setTextSize(12f);
         logView.setPadding(8, 12, 8, 8);
-        logView.setText("Нажмите на устройство (например, OBDII) для запуска теста подключения…");
+        logView.setText("Идёт поиск устройств рядом… Нажмите на нужный адаптер (например, OBDII).");
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(logView);
         LinearLayout.LayoutParams lpScroll = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 220);
+                LinearLayout.LayoutParams.MATCH_PARENT, 200);
         container.addView(scroll, lpScroll);
+
+        final BroadcastReceiver discoveryReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                String action = intent.getAction();
+                if (BluetoothDevice.ACTION_FOUND.equals(action)) {
+                    BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                    if (device == null) return;
+                    String mac = device.getAddress();
+                    for (BluetoothDevice existing : devices) {
+                        if (existing.getAddress().equals(mac)) return; // Already in list
+                    }
+                    String name = "Без имени";
+                    try {
+                        if (device.getName() != null && !device.getName().isEmpty()) {
+                            name = device.getName();
+                        }
+                    } catch (SecurityException ignored) {}
+
+                    // Put OBD/ELM devices near the top
+                    String label = "[Найден] " + name + "  [" + mac + "]";
+                    String lower = name.toLowerCase();
+                    if (lower.contains("obd") || lower.contains("elm") || lower.contains("v-link")) {
+                        devices.add(0, device);
+                        labels.add(0, label);
+                    } else {
+                        devices.add(device);
+                        labels.add(label);
+                    }
+                    adapter.notifyDataSetChanged();
+                } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
+                    title.setText("Выберите устройство (поиск завершён):");
+                }
+            }
+        };
+
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(BluetoothDevice.ACTION_FOUND);
+        filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);
+        registerReceiver(discoveryReceiver, filter);
+
+        try {
+            if (btAdapter.isDiscovering()) btAdapter.cancelDiscovery();
+            btAdapter.startDiscovery();
+        } catch (SecurityException se) {
+            title.setText("Нет прав на поиск Bluetooth");
+        }
 
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setView(container)
-                .setNegativeButton("Закрыть", (d, w) -> obdManager.setDiagnosticListener(null))
+                .setPositiveButton("Сканировать снова", null)
+                .setNegativeButton("Закрыть", (d, w) -> {})
                 .create();
+
+        dialog.setOnDismissListener(d -> {
+            obdManager.setDiagnosticListener(null);
+            try {
+                if (btAdapter.isDiscovering()) btAdapter.cancelDiscovery();
+            } catch (SecurityException ignored) {}
+            try {
+                unregisterReceiver(discoveryReceiver);
+            } catch (Exception ignored) {}
+        });
 
         obdManager.setDiagnosticListener(line -> {
             logView.append("\n" + line);
@@ -290,11 +362,24 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         });
 
         listView.setOnItemClickListener((parent, view, position, id) -> {
+            try {
+                if (btAdapter.isDiscovering()) btAdapter.cancelDiscovery();
+            } catch (SecurityException ignored) {}
+            title.setText("Подключение…");
             logView.setText("Запуск теста подключения...");
             obdManager.connectToDevice(devices.get(position));
         });
 
         dialog.show();
+
+        // Keep dialog open when pressing "Сканировать снова"
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            title.setText("🔍 Поиск ELM327 по Bluetooth…");
+            try {
+                if (btAdapter.isDiscovering()) btAdapter.cancelDiscovery();
+                btAdapter.startDiscovery();
+            } catch (SecurityException ignored) {}
+        });
     }
 
     @Override
