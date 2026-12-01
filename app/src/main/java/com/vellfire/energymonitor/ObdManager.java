@@ -51,23 +51,23 @@ public class ObdManager {
         this.diagListener = diagListener;
     }
 
-    public List<BluetoothDevice> getPairedObdDevices() {
+    public List<BluetoothDevice> getPairedObdDevices(boolean onlyObd) {
         List<BluetoothDevice> result = new ArrayList<>();
         BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
         if (adapter == null) return result;
         try {
             Set<BluetoothDevice> paired = adapter.getBondedDevices();
             if (paired != null) {
-                // Put OBD/ELM devices first
                 for (BluetoothDevice d : paired) {
-                    String n = d.getName() != null ? d.getName().toLowerCase() : "";
-                    if (n.contains("obd") || n.contains("elm") || n.contains("v-link") || n.contains("viecar")) {
+                    if (isObdDevice(d)) {
                         result.add(d);
                     }
                 }
-                for (BluetoothDevice d : paired) {
-                    if (!result.contains(d)) {
-                        result.add(d);
+                if (!onlyObd) {
+                    for (BluetoothDevice d : paired) {
+                        if (!result.contains(d)) {
+                            result.add(d);
+                        }
                     }
                 }
             }
@@ -75,8 +75,20 @@ public class ObdManager {
         return result;
     }
 
+    public static boolean isObdDevice(BluetoothDevice d) {
+        String n = "";
+        try { n = d.getName() != null ? d.getName().toLowerCase() : ""; } catch (SecurityException ignored) {}
+        String mac = d.getAddress() != null ? d.getAddress().toUpperCase() : "";
+        return n.contains("obd") || n.contains("elm") || n.contains("v-link") ||
+               n.contains("vgate") || n.contains("viecar") || n.contains("konnwei") ||
+               n.contains("ios-vlink") || n.contains("carista") || mac.startsWith("00:1D:A5");
+    }
+
     public synchronized void startConnection() {
-        List<BluetoothDevice> devices = getPairedObdDevices();
+        List<BluetoothDevice> devices = getPairedObdDevices(true);
+        if (devices.isEmpty()) {
+            devices = getPairedObdDevices(false);
+        }
         if (devices.isEmpty()) {
             BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
             if (adapter == null) {
