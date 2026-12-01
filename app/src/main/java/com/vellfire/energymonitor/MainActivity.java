@@ -13,10 +13,12 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.location.LocationManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -213,14 +215,30 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
                 perms.add(Manifest.permission.BLUETOOTH_SCAN);
             }
-        } else {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
-            }
+        }
+        // Always request Fine Location (required by Android 10-15 for BT discovery)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
         }
 
         if (!perms.isEmpty()) {
             ActivityCompat.requestPermissions(this, perms.toArray(new String[0]), 101);
+        } else {
+            ensureLocationAndOpenDialog();
+        }
+    }
+
+    private void ensureLocationAndOpenDialog() {
+        LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        boolean locEnabled = lm != null && (lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER));
+        if (!locEnabled) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Включите Геолокацию (GPS)")
+                    .setMessage("Android требует включить Геолокацию для поиска Bluetooth-устройств в эфире.")
+                    .setPositiveButton("Включить", (d, w) -> startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)))
+                    .setNegativeButton("Пропустить", (d, w) -> showObdConnectionDialog())
+                    .show();
         } else {
             showObdConnectionDialog();
         }
@@ -272,14 +290,26 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
 
         // Pre-fill ONLY OBD/ELM paired devices (Dr. Prius style - no clutter!)
         List<BluetoothDevice> obdPaired = obdManager.getPairedObdDevices(true);
-        if (obdPaired.isEmpty()) {
-            obdPaired = obdManager.getPairedObdDevices(false);
-        }
         for (BluetoothDevice d : obdPaired) {
             String name = "OBD";
             try { name = d.getName() != null ? d.getName() : "OBD"; } catch (SecurityException ignored) {}
             devices.add(d);
             labels.add("[Сохранён] " + name + "  [" + d.getAddress() + "]");
+        }
+        // Ensure known Vellfire adapter MAC is always directly accessible
+        boolean hasKnownMac = false;
+        for (BluetoothDevice d : devices) {
+            if ("00:1D:A5:02:A2:66".equalsIgnoreCase(d.getAddress())) {
+                hasKnownMac = true;
+                break;
+            }
+        }
+        if (!hasKnownMac) {
+            try {
+                BluetoothDevice directObd = btAdapter.getRemoteDevice("00:1D:A5:02:A2:66");
+                devices.add(directObd);
+                labels.add("[Прямой MAC] OBDII  [00:1D:A5:02:A2:66]");
+            } catch (Exception ignored) {}
         }
         adapter.notifyDataSetChanged();
 
@@ -466,7 +496,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
                 if (r != PackageManager.PERMISSION_GRANTED) allGranted = false;
             }
             if (allGranted) {
-                showObdConnectionDialog();
+                ensureLocationAndOpenDialog();
             } else {
                 Toast.makeText(this, "Требуются разрешения Bluetooth для связи с ELM327", Toast.LENGTH_LONG).show();
             }
@@ -498,4 +528,4 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
             obdManager.stop();
         }
     }
-        }
+}
