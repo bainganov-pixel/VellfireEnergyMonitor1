@@ -274,7 +274,7 @@ public class ObdManager {
         } catch (Exception ignored) {}
     }
 
-    private void parseToyota2101(String resp, HybridState state) {
+    static void parseToyota2101(String resp, HybridState state) {
         try {
             int idx = resp.indexOf("6101");
             if (idx >= 0 && resp.length() >= idx + 40) {
@@ -310,18 +310,18 @@ public class ObdManager {
         } catch (Exception ignored) {}
     }
 
-    private void computeHybridFlow(HybridState state) {
+    static void computeHybridFlow(HybridState state) {
         if (state.speed == 0 && state.rpm == 0) {
             state.mode = HybridState.Mode.STOPPED;
             if (state.current > 5.0) state.current = 1.2;
+        } else if (state.speed > 5 && state.rpm < 1200 && state.current < -1.0) {
+            state.mode = HybridState.Mode.REGENERATION;
         } else if (state.rpm == 0 && state.speed > 0) {
             state.mode = HybridState.Mode.EV_DRIVE;
             if (state.current <= 0) state.current = 12.0 + (state.speed * 0.3);
         } else if (state.rpm > 1600 && state.speed > 30) {
             state.mode = HybridState.Mode.HYBRID_ASSIST;
             if (state.current <= 0) state.current = 28.0;
-        } else if (state.speed > 10 && state.rpm < 1000 && state.current < 0) {
-            state.mode = HybridState.Mode.REGENERATION;
         } else if (state.rpm > 900 && state.speed == 0) {
             state.mode = HybridState.Mode.CHARGING_IDLE;
             state.current = -14.0;
@@ -359,7 +359,7 @@ public class ObdManager {
         }
     }
 
-    private int parseRpm(String response) {
+    static int parseRpm(String response) {
         try {
             int idx = response.indexOf("410C");
             if (idx >= 0 && response.length() >= idx + 8) {
@@ -371,7 +371,7 @@ public class ObdManager {
         return -1;
     }
 
-    private int parseSpeed(String response) {
+    static int parseSpeed(String response) {
         try {
             int idx = response.indexOf("410D");
             if (idx >= 0 && response.length() >= idx + 6) {
