@@ -418,10 +418,15 @@ public class ObdManager {
         try {
             sendCmd("ATSH7E3");
             sendCmd("ATCRA7EB");
-            String resp = sendCmd("2101");
+            String respCE = sendCmd("21CE");
+            boolean ok = respCE != null && respCE.contains("61CE");
+            if (!ok) {
+                String resp01 = sendCmd("2101");
+                ok = resp01 != null && (resp01.contains("6101") || resp01.length() > 8);
+            }
             sendCmd("ATSH7DF");
             sendCmd("ATAR");
-            return resp != null && (resp.contains("6101") || resp.length() > 8);
+            return ok;
         } catch (Exception e) {
             return false;
         }
@@ -431,14 +436,76 @@ public class ObdManager {
         try {
             sendCmd("ATSH7E3");
             sendCmd("ATCRA7EB");
-            String resp = sendCmd("2101");
 
-            if (resp != null && resp.contains("6101")) {
-                parseToyota2101(resp, state);
+            // 1. Primary Toyota Vellfire ATH20 / Prius Gen3 PIDs: 21CE (SOC, Current, Pack Voltage) & 21CF (Temp)
+            String respCE = sendCmd("21CE");
+            if (respCE != null && respCE.contains("61CE")) {
+                parseToyota21CE(respCE, state);
+                String respCF = sendCmd("21CF");
+                if (respCF != null && respCF.contains("61CF")) {
+                    parseToyota21CF(respCF, state);
+                }
+            } else {
+                // Fallback for older Gen2 ECU: 2101
+                String resp01 = sendCmd("2101");
+                if (resp01 != null && resp01.contains("6101")) {
+                    parseToyota2101(resp01, state);
+                }
             }
 
             sendCmd("ATSH7DF");
             sendCmd("ATAR");
+        } catch (Exception ignored) {}
+    }
+
+    static void parseToyota21CE(String resp, HybridState state) {
+        try {
+            String hex = extractToyotaPayload(resp, "61CE");
+            if (hex.length() < 6) return;
+
+            // Byte A (chars 0..2): SOC = 0.5 * A
+            int a = Integer.parseInt(hex.substring(0, 2), 16);
+            double soc = a * 0.5;
+            if (soc >= 10.0 && soc <= 95.0) {
+                state.soc = soc;
+            }
+
+            // Bytes B, C (chars 2..6): Current = ((B * 256 + C) / 100.0) - 327.68
+            int bc = Integer.parseInt(hex.substring(2, 6), 16);
+            double cur = (bc / 100.0) - 327.68;
+            if (cur > -200.0 && cur < 200.0) {
+                // Invert sign if needed so positive = discharge, negative = charge
+                state.current = -cur;
+            }
+
+            // Bytes D.. (chars 6..): Sum of block voltages (each 2 bytes: (val / 100.0) - 327.68)
+            double totalV = 0.0;
+            int validBlocks = 0;
+            for (int pos = 6; pos + 4 <= hex.length(); pos += 4) {
+                int rawBlk = Integer.parseInt(hex.substring(pos, pos + 4), 16);
+                double blkV = (rawBlk / 100.0) - 327.68;
+                if (blkV >= 9.0 && blkV <= 22.0) {
+                    totalV += blkV;
+                    validBlocks++;
+                }
+            }
+            if (validBlocks >= 10 && totalV > 150.0 && totalV < 380.0) {
+                state.voltage = totalV;
+            }
+        } catch (Exception ignored) {}
+    }
+
+    static void parseToyota21CF(String resp, HybridState state) {
+        try {
+            String hex = extractToyotaPayload(resp, "61CF");
+            // Bytes K, L are byte indices 10, 11 -> hex chars 20..24
+            if (hex.length() >= 24) {
+                int kl = Integer.parseInt(hex.substring(20, 24), 16);
+                double tempC = (kl / 100.0) - 327.68;
+                if (tempC >= -40.0 && tempC <= 85.0) {
+                    state.batteryTemp = tempC;
+                }
+            }
         } catch (Exception ignored) {}
     }
 
@@ -633,4 +700,4 @@ public class ObdManager {
     private void notifyState(boolean connected, String message) {
         mainHandler.post(() -> listener.onConnectionStateChanged(connected, message));
     }
-                    }
+                }
